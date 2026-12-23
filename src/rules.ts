@@ -1,14 +1,15 @@
 // 规则常量（与 docs/RULES.md 同步）。所有模块只读引用，不在运行时修改。
 
-export const RULES_VERSION = "1.0";
+export const RULES_VERSION = "1.1";
 
 export const RULES = {
   rulesVersion: RULES_VERSION,
-  arena: { width: 720, height: 720, tile: 60, cols: 12, rows: 12 },
-  spawn: { radius: 270, firstAngleDeg: 45, clearRadiusPx: 60, facing: "center" },
+  arena: { width: 960, height: 960, tile: 60, cols: 16, rows: 16 },
+  spawn: { radius: 360, firstAngleDeg: 45, clearRadiusPx: 60, facing: "center" },
   tickHz: 30,
   stateHz: 15,
   countdownMs: 3000,
+  readyTimeoutMs: 30000,
   roundMs: 90000,
   maxPlayers: 12,
   minPlayers: 2,
@@ -20,33 +21,32 @@ export const RULES = {
     accel: 300,
     hullTurnDegPerSec: 180,
     turretTurnDegPerSec: 360,
-    fireCooldownMs: 600,
+    fireCooldownMs: 1500,
   },
   bullet: {
     radius: 4,
-    speed: 420,
+    speed: 240,
     damage: 1,
     maxDistancePx: 1200,
     maxBounces: 4,
     selfHitBeforeFirstBounce: false,
   },
-  wall: { brickHp: 2, steelIndestructible: true },
+  wall: { indestructible: true, reflect: "specular" },
   command: {
     ttlMsMin: 100,
-    ttlMsMax: 5000,
-    ttlMsDefault: 1500,
+    ttlMsMax: 8000,
+    ttlMsDefault: 4000,
     throttle: [-1, 1],
     turn: [-1, 1],
     turretDeg: [0, 360],
     fire: "boolean",
   },
-  forfeitSilenceMs: 15000,
+  silenceForfeit: false,
   queue: { min: 2, max: 12, autoStart: false },
   coords: { origin: "top-left", x: "right", y: "down", angleZero: "+x", clockwisePositive: true },
 } as const;
 
 export const TICK_MS = 1000 / RULES.tickHz;
 export const ROUND_TICKS = Math.round((RULES.roundMs / 1000) * RULES.tickHz); // 2700
-export const SILENCE_TICKS = Math.round((RULES.forfeitSilenceMs / 1000) * RULES.tickHz); // 450
 export const STATE_EVERY_TICKS = Math.round(RULES.tickHz / RULES.stateHz); // 2
 export const SPAWN_COUNT = RULES.maxPlayers;

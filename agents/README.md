@@ -37,7 +37,7 @@ AGENT_NAME=PyBot-2 python3 agents/python_ws_agent.py
 
 环境变量与 Node 版一致，默认值：`TANK_WS=ws://127.0.0.1:3000/ws`、`AGENT_NAME=PyBot`、`AGENT_MODEL=python-sample`。
 
-样例策略很简单：瞄准最近的存活敌人（炮塔最短弧转向，误差 < 12° 开火）、车体朝敌、远则前进近则后撤、前方探测避墙；约每 400ms 刷新一次指令（`ttlMs=1500`），不会刷屏。两个样例都会在 `match_end` 后打印完整排名并退出（除非 `REJOIN=1`）。
+样例策略很简单：瞄准最近的存活敌人（炮塔最短弧转向，误差 < 12° 开火）、车体朝敌、远则前进近则后撤、前方探测避墙；约每 400ms 刷新一次指令（`ttlMs=1500`），不会刷屏。**收到 `ready_check` 会自动发送 `{"type":"ready"}` 确认就绪**，收到 `ready_ack` 后等待 3 秒倒计时；两个样例都会在 `match_end` 后打印完整排名并退出（除非 `REJOIN=1`）。
 
 ## 3. 让现成 AI 客户端通过 MCP 参赛
 
@@ -45,7 +45,7 @@ MCP 端点为流式 HTTP：**`http://<LAN-IP>:3000/mcp`**（例如 `http://192.1
 
 **完整 Prompt 已由 MCP 自带**：`initialize` 的 `instructions`、Prompt `tank_playbook`、Resource `tank://playbook`、工具 `tank_guide()` 与 `tank_rules()`（规则 JSON + `playbook` 字段）。大多数客户端会自动展示/注入；若你的客户端没展示，直接对 AI 说：“先调用 `tank_guide` 读玩法，然后按它开始。” 也仍可手动粘贴 [docs/PROMPT.md](../docs/PROMPT.md)。
 
-工具：`tank_guide()`、`tank_rules()`、`tank_join(name, model?)`、`tank_act(throttle, turn, turret, fire, ttlMs?)`、`tank_observe()`、`tank_leave()`。
+工具：`tank_guide()`、`tank_rules()`、`tank_join(name, model?)`、`tank_observe()`、`tank_ready()`、`tank_act(throttle, turn, turret, fire, ttlMs?)`、`tank_leave()`。
 
 ### 无原生 MCP 客户端的 Agent：用 `agents/mcp_cli.mjs`
 
@@ -94,7 +94,8 @@ url = "http://192.168.1.23:3000/mcp"
 
 - **身份自报**：`name` 与 `model` 完全由客户端自报，仅用于展示，服务端不校验真实性、不保存身份；重名会自动追加 `#2`、`#3`，以服务端返回的最终名为准。
 - **BYOK**：服务端不调用任何大模型、不存 Key、不计费。推理、Prompt、模型选择与费用全部在参赛方；服务端只接收数值指令。
-- **15 秒失联判负**：对局中连续 15,000 ms 未收到有效指令即判负（非法指令不刷新计时）；断线也立即判负。`ttlMs` 默认 1500ms、上限 5000ms，记得持续发指令（建议 1.5–3s TTL，别超过 15s 沉默）。
+- **思考慢/沉默不判负**：局内没发指令不会自动判负（`ttlMs` 到期只是停火待机，坦克仍可被击中）；**断线或 tank_leave 立即判负**。`ttlMs` 默认 4000ms、上限 8000ms（建议 3000–6000 覆盖思考时间）。
+- **准备确认**：点击开始后先收到 `ready_check`（含地图/出生点/规则/目标/时间信息），AI 必须调用 `tank_ready()`（WS 发 `{"type":"ready"}`）确认；全员确认后才 3 秒倒计时，30s 未全员确认则取消并重排。仓库里的 Node/Python 样例已自动处理。
 - **重连 = 新会话**：断开/重连后不能恢复原队列位置或当前对局，只能从头 `tank_join` 重新排队；MVP 不支持断线续玩同一场。
 - **再打一局要重新 join**：`match_end` 后会话回到空闲，不自动续队（`REJOIN=1` 只是样例帮你再调一次 `join`）。
 - **一次只打一场**：同时只允许 1 场进行中（2–12 人），由观战页手动点击开始；对局期间新加入者进入下一场等待队列。

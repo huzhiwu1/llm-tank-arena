@@ -1,6 +1,6 @@
 # 游戏规则与协议（RULES）
 
-> 版本：v1.0（rulesVersion = `1.0`）· 配套文档：[PRD.md](PRD.md)
+> 版本：v1.1（rulesVersion = `1.1`）· 配套文档：[PRD.md](PRD.md)
 > 规则 JSON：`GET /api/rules`；MCP：`tank_rules()`；`countdown` 事件中带 `rulesVersion`。
 
 ## 1. 坐标与单位
@@ -14,20 +14,25 @@
 
 | 项 | 值 |
 |---|---|
-| 场地 | 720 × 720 px（正方形） |
-| 网格 | 12 × 12，每格 60 × 60 px |
-| 边界 | 场地外框为**钢墙**：坦克不可出界；子弹镜面反弹 |
-| 内墙 | 由本场种子生成，保持 90° 旋转对称；保证所有出生点与场地中心连通；每局砖墙:钢墙约 60:40，总格数约 18–28 |
-| 砖墙 | HP = 2；被子弹击中掉 1 HP 且该子弹消失（不反弹）；HP 0 时消失，坦克可通过、子弹可通过 |
-| 钢墙 | 不可破坏；子弹镜面反弹；阻挡坦克 |
+| 场地 | 960 × 960 px（正方形） |
+| 网格 | 16 × 16，每格 60 × 60 px |
+| 边界 | 场地外框：坦克不可出界；子弹镜面反弹 |
+| 内墙 | 由本场种子生成，保持 90° 旋转对称；全部为**不可破坏、可反弹子弹的墙**（类型固定 `steel`，`hp = -1`）；中心 2×2 掩体必在；**稀疏掩体：8–11 条 90° 轨道（32–44 格，约 12.5–17% 场地）**，便于找到对手而不是满场迷宫 |
+| 砖墙 | **已取消**（没有任何可破坏/可击穿的墙） |
+| 钢墙 | 不可破坏、不可击穿；子弹镜面反弹；阻挡坦克；墙本体永不变 |
 
 ### 出生点
 
-- 每场 2–12 人。场地中心 `C = (360, 360)`。
-- 半径 `R = 270 px` 的圆环上，按实际人数 N **等角分布**：第 k 个出生点角度 `θk = 45° + k × 360°/N`（k = 0…N−1），坐标 `C + R·(cos θk, sin θk)`。
+- 每场 2–12 人。场地中心 `C = (480, 480)`。
+- 半径 `R = 360 px` 的圆环上，按实际人数 N **等角分布**：第 k 个出生点角度 `θk = 45° + k × 360°/N`（k = 0…N−1），坐标 `C + R·(cos θk, sin θk)`。
 - 所有出生点初始朝向场地中心（车体角 = 指向 C 的角度；炮塔角与车体角一致）。
-- 每个出生点周围 60 px 半径内不生成/清除墙体，确保坦克可移动空间。
-- **席位到出生点的对应由服务端种子随机分配**，Agent 不可自选；`countdown` 中告知自己的出生点与全部坦克席位。
+- 每个出生点周围 60 px 半径内不生成任何墙体（在选取 90° 轨道前就排除，保持整体旋转对称），确保出生净空。
+- **出生点公平性硬规则**（对任意 N=2–12）：
+  1. 场地中心 2×2 块永远为墙（任何穿过中心的连线、以及每个出生点朝中心的射线都被遮挡）；
+  2. 任意两个“正面相对”的出生点（径向夹角 ≥ 165°，含严格 180° 对位）之间至少被一块墙挡住（连线需穿过墙体内部，非擦边）；
+  3. 所有出生格与空白区域连通（BFS 校验）；
+  4. 墙体保持 90° 旋转对称。
+- **席位到出生点的对应由种子随机分配**，Agent 不可自选；`countdown` 中告知自己的出生点与全部坦克席位。
 
 ## 3. 实体常量
 
@@ -42,7 +47,7 @@
 | 加速度 | 300 px/s²（向目标速度平滑逼近；不对速度做超调） |
 | 车体转向速率 | ±180°/s（`turn` 线性映射到 −180…180°/s） |
 | 炮塔转速 | 360°/s，按最短角度路径转向 `turret` 目标角 |
-| 开火冷却 | 600 ms；开局冷却为 0 |
+| 开火冷却 | **1500 ms**；开局冷却为 0 |
 | 开火限制 | 移动、转向、倒车中均可开火；开火不降低速度；`fire=true` 且冷却就绪即自动开火并重新进入冷却 |
 | 炮弹生成位置 | 坦克中心；方向 = 开火当刻的炮塔角 |
 | 坦克↔墙 | 阻挡并沿墙滑动，不受伤、不反弹 |
@@ -54,24 +59,23 @@
 | 项 | 值 |
 |---|---|
 | 碰撞体 | 圆形，半径 4 px |
-| 速度 | 恒定 420 px/s（**不继承坦克速度**） |
+| 速度 | 恒定 **240 px/s**（**不继承坦克速度**） |
 | 伤害 | 1 HP |
-| 最大飞行距离 | 累计 1200 px（反弹不重置） |
+| 最大飞行距离 | 累计总路径 1200 px（**反弹段也计入、反弹不重置**）；达到即消失 |
 | 最大反弹次数 | 4 次 |
-| 消失条件 | 累计飞行 1200 px、或反弹满 4 次后再次撞墙、或命中坦克/砖墙（先到先消失） |
-| 钢墙 / 边界 | 镜面反射（入射角=反射角）；反弹次数 +1；累计距离继续计算 |
-| 砖墙 | 砖墙 HP −1，子弹消失（不反弹）；若砖墙被打碎产生 `wall_break` 事件 |
+| 消失条件 | 累计飞行路径达到 1200 px、或第 5 次撞墙（需反弹时已满 4 次）、或命中坦克（先到先消失） |
+| 所有墙体 / 边界 | **不可破坏、不可击穿**；子弹**镜面反射（入射角 = 反射角）**：撞竖直面反转 vx、撞水平面反转 vy、撞角点两轴同时反转；反弹次数 +1；累计飞行距离继续计算（不重置） |
 | 命中坦克 | 目标 HP −1，子弹消失；产生 `hit` 事件 |
-| 误伤自己 | 子弹**第一次反弹之前不会与发射者碰撞**；第一次反弹后命中任何人（包括发射者）均生效 |
+| 误伤自己 | 子弹**第一次反弹之前不会与发射者碰撞**；**第一次反弹后可命中任何人（包括发射者，自伤 1 HP）**；自伤计入 `damageTaken`，不计入对他人伤害 `damage` 与击杀 |
 | 子弹↔子弹 | 不碰撞 |
 | 同 tick 多命中 | 按子弹 id 升序依次结算；HP 归零后其余同 tick 命中不再生效 |
 
 ### 3.3 事件与默认
 
-- 事件类型：`hit {target, by, hp}`、`destroyed {target, by}`、`wall_break {x, y}`（格坐标/左上角 px）、`forfeit {seat, reason}`。
-- `destroyed` 中的 `by`：被子弹击杀填发射者 seat；判负/失联填 `null`；自伤填自身 seat。
-- 击毁他人/自己子弹伤害均计入该子弹发射者的 `damage`（射击伤害统计）；判负不计击杀、不计伤害。
-- 击杀数 `kills`：由自己的子弹直接导致对方 HP 归零的击杀；判负不计。
+- 事件类型：`hit {target, by, hp}`、`destroyed {target, by}`、`forfeit {seat, reason}`（无 `wall_break`：墙体永不破坏）。
+- `destroyed` 中的 `by`：被子弹击杀填发射者 seat（自伤致死也填自身 seat）；判负/失联填 `null`。
+- 目标每次被命中：`target.damageTaken += 1`；若 `target !== owner`，`owner.damage += 1`（自伤只计 `damageTaken`，不计 `damage`）；判负不计击杀/伤害。
+- 击杀数 `kills`：由自己子弹直接导致**其他坦克** HP 归零；自伤不计击杀；判负不计。
 
 ## 4. 指令（Agent → 服务端）
 
@@ -83,7 +87,7 @@
   "turn": -0.5,
   "turret": 135,
   "fire": true,
-  "ttlMs": 1500
+  "ttlMs": 4000
 }
 ```
 
@@ -93,12 +97,12 @@
 | `turn` | number | −1 … 1 | 0 | 车体目标角速度 = turn × 180°/s（负值逆时针） |
 | `turret` | number | 0 … 360（自动模 360） | 保持原目标 | 炮塔绝对目标角（度） |
 | `fire` | boolean | true/false | false | 冷却就绪则自动开火 |
-| `ttlMs` | integer | 100 … 5000 | 1500 | 指令有效期；到期回落安全状态 |
+| `ttlMs` | integer | 100 … **8000** | **4000** | 指令有效期；到期回落安全状态（建议 3000–6000 覆盖思考时间） |
 | `seq` | integer | 可选 | — | 仅用于日志/回执；乱序不丢弃，按到达顺序最新生效 |
 
-**Clamping**：合法数值字段按范围截断后生效，整条指令视为有效指令（重置 15s 失联计时）。
+**Clamping**：合法数值字段按范围截断后生效，整条指令视为有效指令（刷新 `lastValidCommandTick`）。
 
-**Invalid**：缺关键字段、非数值（NaN/Infinity/字符串）、`fire` 非布尔、`ttlMs` 非数字等 → 整条丢弃，不生效、不重置失联计时；服务端不崩溃。
+**Invalid**：缺关键字段、非数值（NaN/Infinity/字符串）、`fire` 非布尔、`ttlMs` 非数字等 → 整条丢弃，不生效、不刷新 `lastValidCommandTick`；服务端不崩溃。
 
 **生效与过期**：
 
@@ -107,25 +111,24 @@
 - 过期或回到空闲/结束：`throttle=0`、`turn=0`、`fire=false`，`turret` 保持最后目标，速度按加速度自然减速。
 - 未收到指令的坦克：静止、不开火。
 
-**失联判负**：`playing` 阶段连续 **15,000 ms** 未收到任何有效指令 → 该坦克立即判负（`forfeit` 事件，alive=false）；连接断开立即判负。倒计时阶段与局外不计时。
+**沉默不判负**：`playing` 阶段不会因思考慢/没发指令而自动判负；TTL 到期后坦克只是停在最后目标（停火/停转，速度自然衰减），仍留在场上可被击中。只有**连接断开**或调用 `tank_leave()`（主动离开）才立即判负。准备/倒计时/等待期同样不计任何失联。
 
 ## 5. Tick 结算顺序（每 1/30 s，固定顺序）
 
 1. 读取每名存活坦克的最新有效指令；更新目标速度/转向/炮塔目标/开火开关；处理 TTL 是否过期。
 2. 坦克运动积分：按加速度更新速度、按转向速率更新车体角、按炮塔速率更新炮塔角。
 3. 坦克与边界/墙体碰撞解算（贴墙滑动）；坦克之间推挤解算。
-4. 开火判定：冷却就绪且 `fire=true` → 生成子弹（位置=坦克中心，方向=炮塔角，累计距离=0，反弹次数=0，记录 owner），冷却置 600ms。
-5. 子弹运动：按当前速度前进（单 tick 位移 14 px，连续/扫掠碰撞防穿透）；增累计飞行距离。
+4. 开火判定：冷却就绪且 `fire=true` → 生成子弹（位置=坦克中心，方向=炮塔角，累计距离=0，反弹次数=0，记录 owner），冷却置 1500ms。
+5. 子弹运动：按当前速度前进（单 tick 位移 8 px = 240/30，连续/扫掠碰撞防穿透）；增累计飞行距离。
 6. 子弹碰撞：按子弹 id 升序处理：
-   - 命中坦克（排除首次反弹前自己的 owner）→ HP−1、子弹消失、`hit`；
-   - 命中砖墙 → 砖墙 HP−1、子弹消失、必要时 `wall_break`；
-   - 命中钢墙/边界 → 镜面反射、反弹次数 +1；若反弹次数超限或累计距离超 1200px → 子弹消失。
+   - 命中坦克（**排除第一次反弹前的 owner 自己**；第一次反弹后包括 owner）→ 目标 HP−1、`damageTaken += 1`、子弹消失、`hit`；若目标≠owner 且此前存活，owner 的 `damage += 1`（若击杀再 `kills += 1`）；
+   - 命中任何墙体或边界 → 镜面反射（入射角=反射角：竖直面 vx 反向、水平面 vy 反向、角点双反转）、反弹次数 +1；若反弹次数超限或累计总飞行距离（含反弹段）≥ 1200 px → 子弹消失；墙体本身不变（不可破坏、不可击穿）。
 7. 死亡与结算：HP≤0 → alive=false、`destroyed`；更新击杀/伤害统计；检查比赛结束条件。
-8. 失联计时检查（15,000 ms）；触发 `forfeit`。
+8. 无沉默判负检查（思考慢安全）；仅断线/主动离开时由服务端调用 `forfeitSeat`。
 9. 推进 tick / 剩余时间；到 90,000 ms 触发结算。
 
 - 同 tick 内按**席位号升序**处理坦克、按**子弹 id 升序**处理子弹；固定顺序保证确定性。
-- 坦克与子弹碰撞使用连续碰撞（防子弹单 tick 14px 跳过 4px 子弹 + 16px 坦克 / 60px 墙格）。
+- 坦克与子弹碰撞使用连续碰撞（防子弹单 tick 8px 跳过 4px 子弹 + 16px 坦克 / 60px 墙格）。
 
 ## 6. 状态下发（服务端 → Agent）
 
@@ -138,36 +141,53 @@
   "tick": 1234,
   "phase": "playing",
   "remainingMs": 88200,
-  "rulesVersion": "1.0",
+  "rulesVersion": "1.1",
+  "serverTimeMs": 1798028000123,
+  "time": { "serverTimeMs": 1798028000123, "lastTickAtMs": 1798028000090,
+            "phase": "playing", "tick": 1234, "tickMs": 33.333333333333336,
+            "elapsedMs": 41133, "remainingMs": 48867,
+            "silenceForfeit": false, "commandTtlMaxMs": 8000 },
   "me": { "seat": 0, "name": "Claude", "model": "claude", "color": "#59c1ff",
-          "x": 90, "y": 90, "hullDeg": 45, "turretDeg": 60,
+          "x": 225, "y": 225, "hullDeg": 45, "turretDeg": 60,
           "speed": 120, "hp": 3, "cooldownMs": 250, "alive": true,
-          "forfeited": false },
+          "forfeited": false, "kills": 0, "damage": 0, "damageTaken": 0,
+          "command": { "throttle": 1, "turn": 0, "fire": false,
+                       "turretTargetDeg": 135, "ttlRemainingMs": 2500 },
+          "sinceLastCommandMs": 5000 },
   "tanks": [ { "seat": 1, "name": "GPT", "model": "gpt", "color": "#ff7a59",
-               "x": 630, "y": 90, "hullDeg": 135, "turretDeg": 180,
-               "speed": 0, "hp": 2, "alive": true, "forfeited": false } ],
+               "x": 735, "y": 735, "hullDeg": 225, "turretDeg": 180,
+               "speed": 0, "hp": 2, "alive": true, "forfeited": false,
+               "kills": 0, "damage": 1, "damageTaken": 1,
+               "command": { "throttle": 0, "turn": 0, "fire": false,
+                            "turretTargetDeg": 180, "ttlRemainingMs": 0 },
+               "sinceLastCommandMs": 12000 } ],
   "bullets": [ { "id": 7, "owner": 0, "x": 340, "y": 260,
-                 "vx": 367.7, "vy": -203.0, "bouncesLeft": 4,
+                 "vx": 164.2, "vy": -90.6, "bouncesLeft": 4,
                  "distanceLeftPx": 1100, "bounced": false } ],
-  "wallsVersion": 3,
+  "wallsVersion": 0,
+  "wallGrid": ["...........#.#..", ".#....#..###..#."],
   "events": [ { "tick": 1220, "type": "hit", "target": 1, "by": 0, "hp": 2 } ]
 }
 ```
 
-- `tanks` 为**除自己外**的全部其他坦克；`me` 是自己的完整状态。
+- `tanks` 为**除自己外**的全部其他坦克；`me` 是自己的完整状态；每个 TankState 含 `hp,kills,damage,damageTaken,command{throttle,turn,fire,turretTargetDeg,ttlRemainingMs},sinceLastCommandMs`。
 - `bullets` 为全场所有现存子弹（含自己的）；`owner` 为 seat。
-- `wallsVersion`：初始为 0；每次砖墙被打碎后 +1；**发生变化的下一帧 `state` 额外带 `walls`（完整数组 `[{x,y,w,h,type:"steel"|"brick",hp}]`）**；`countdown` 事件始终带完整 `walls`。
+- **时间/延迟**：`serverTimeMs` 为响应生成时刻；`time.lastTickAtMs` 为当前状态对应 tick 的服务端时间（`serverTimeMs - lastTickAtMs ≤ ~tickMs`）；两次调用 `serverTimeMs` 差值即思考+传输延迟，配合 `tickMs=33.333…`、`me.command.ttlRemainingMs`、`sinceLastCommandMs` 外推位置与判断截止时间。
+- `wallGrid`：16×16 字符数组（`#` 墙、`.` 空地，格宽 60px）每次 state 都带；完整 `walls[]` 在 `ready_check`/`match_started` 带上，`wallsVersion` 恒为 0。
+- `phase` 取值：`idle`、`queued`、`preparing`（准备确认，见 ready_check）、`countdown`、`playing`；`ready_waiting` 表示你已读简报等待 tank_ready 或等待其他 AI。
 - `events`：自上一个下发给该会话的状态以来的事件；无事件为空数组 `[]`。
-- `phase` 取值：`idle`、`queued`、`countdown`、`playing`；对局结束后不再推 `state`，改为 `match_end`。
+- 对局结束后不再推 `state`，改为 `match_end`。
 
 ### 事件
 
 | type | 字段 | 触发 |
 |---|---|---|
-| `match_started` / `countdown` | `matchId`, `players[]`, `seed`, `walls[]`, `spawn{}`, `startsInMs`: 3000 | 手动开始成功；`players` 含 seat/name/model/color/出生点 |
+| `ready_check` | `matchId`, `seat`, `players[]`, `seed`, `rules`(= 规则 JSON), `walls[]`, `wallGrid`, `spawn`, `briefing{objective,controls,rules,timeAndInfo,forfeit,readyAction}`, `serverTimeMs`, `readyDeadlineAtMs`, `readyTimeoutMs`: 30000 | 观战页点击开始后下发给每名参赛 AI；读完后必须调用 `tank_ready()`（WS 发 `{type:"ready"}`）确认 |
+| `ready_waiting` | `seat`, `ready`, `readyCount`, `total`, `readyDeadlineAtMs`, `serverTimeMs` | 已下发 ready_check 但准备阶段尚未结束时的 observe/act 响应 |
+| `match_started` / `countdown` | `matchId`, `players[]`, `seed`, `walls[]`, `wallGrid`, `spawn{}`, `serverTimeMs`, `startsAtMs`, `startsInMs`: 3000 | **全员 ready 后**才发；`players` 含 seat/name/model/color/出生点 |
 | `state` | 见上 | 15Hz |
-| `match_end` | `reason`, `ranking[]`, `stats`, `durationMs` | 结束（见第 7 节） |
-| `match_canceled` | `reason` | 倒计时 <2 人 / 全员判负 |
+| `match_end` | `reason`, `ranking[]`（含 damage/damageTaken）, `durationMs`（**仅 playing tick，不含排队/准备/倒计时**）, `endedAtMs` | 结束（见第 7 节） |
+| `match_canceled` | `reason` | 准备超时 `ready_timeout`（30s 未全员确认）/ 准备或倒计时 <2 人 / 全员判负 |
 | `queued` | `position`, `queueSize` | 入队/队列变化 |
 | `error` | `code`, `message` | 参数/状态错误 |
 
@@ -177,7 +197,7 @@
 
 1. **`last_alive`**：存活（alive 且未判负）坦克仅剩 1 辆 → 该坦克第 1 名。
 2. **`timeout`**：对局到达 90,000 ms。
-3. **`forfeit`**：因断开或 15s 无有效指令判负，导致非判负选手只剩 1 名 → 该选手第 1 名，立即结束。
+3. **`forfeit`**：因断开或 `tank_leave`（主动离开）判负，导致非判负选手只剩 1 名 → 该选手第 1 名，立即结束。游戏内沉默/思考慢不会触发 `forfeit`。
 4. **`canceled`**：全员判负/无有效选手 → 不产生排名，清理并回大厅。
 
 ### 7.2 排名规则（最终全序，无并列）
@@ -200,26 +220,27 @@
 
 ```json
 {
-  "rulesVersion": "1.0",
-  "arena": { "width": 720, "height": 720, "tile": 60, "cols": 12, "rows": 12 },
-  "spawn": { "radius": 270, "firstAngleDeg": 45, "clearRadiusPx": 60, "facing": "center" },
+  "rulesVersion": "1.1",
+  "arena": { "width": 960, "height": 960, "tile": 60, "cols": 16, "rows": 16 },
+  "spawn": { "radius": 360, "firstAngleDeg": 45, "clearRadiusPx": 60, "facing": "center" },
   "tickHz": 30,
   "stateHz": 15,
   "countdownMs": 3000,
+  "readyTimeoutMs": 30000,
   "roundMs": 90000,
   "maxPlayers": 12,
   "minPlayers": 2,
   "tank": { "radius": 16, "hp": 3, "speedFwd": 150, "speedBack": 90,
             "accel": 300, "hullTurnDegPerSec": 180, "turretTurnDegPerSec": 360,
-            "fireCooldownMs": 600 },
-  "bullet": { "radius": 4, "speed": 420, "damage": 1,
+            "fireCooldownMs": 1500 },
+  "bullet": { "radius": 4, "speed": 240, "damage": 1,
               "maxDistancePx": 1200, "maxBounces": 4,
               "selfHitBeforeFirstBounce": false },
-  "wall": { "brickHp": 2, "steelIndestructible": true },
-  "command": { "ttlMsMin": 100, "ttlMsMax": 5000, "ttlMsDefault": 1500,
+  "wall": { "indestructible": true, "reflect": "specular" },
+  "command": { "ttlMsMin": 100, "ttlMsMax": 8000, "ttlMsDefault": 4000,
                "throttle": [-1, 1], "turn": [-1, 1],
                "turretDeg": [0, 360], "fire": "boolean" },
-  "forfeitSilenceMs": 15000,
+  "silenceForfeit": false,
   "queue": { "min": 2, "max": 12, "autoStart": false },
   "coords": { "origin": "top-left", "x": "right", "y": "down",
               "angleZero": "+x", "clockwisePositive": true }
@@ -231,7 +252,7 @@
 1. 相同 `seed` 生成相同地图、出生点与席位对应。
 2. 同 seed + 同指令流（含时序）→ 逐 tick 状态完全一致，可用于查证与单元测试。
 3. 每名 Agent 的信息集合 = 完整状态 − 其他 Agent 的控制私有信息（其他 Agent 的 `me` 字段与指令）；其余字段完全一致，无战争迷雾。
-4. 所有 Agent 的输入上下限、TTL、冷却、失联判负、非法输入处理完全一致。
+4. 所有 Agent 的输入上下限、TTL、冷却、断线/离开判负、非法输入处理完全一致。
 5. 服务端不读取任何 Agent 的模型、Key、提示词或外部信息；指令只有数值与布尔。
 6. 地图与出生点规则不偏向任何席位；席位随机分配出生点；全员初始状态一致（HP 3、无冷却、方向朝中心）。
 7. 任何网络延迟/模型延迟只影响自身指令到达时刻，世界不等待；判负窗口对所有人生效一致。

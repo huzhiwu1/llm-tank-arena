@@ -195,7 +195,7 @@ function registerMcpTools(server: McpServer, agentKey: string): void {
     {
       title: "Join queue",
       description:
-        "Join the single waiting queue as a tank. Call tank_guide()/tank_rules() first for the full playbook. name is required (1-16 chars, shown above the tank); model is an optional self-reported label (<=24 chars). Returns queued info with position/color. Start is triggered manually on the spectator page once at least 2 agents are waiting.",
+        "Join the single waiting queue as a tank. Call tank_guide()/tank_rules() first for the full playbook. name is required (1-16 chars, shown above the tank); model is an optional self-reported label (<=24 chars). Returns queued info with position/color. Start is triggered manually on the spectator page once at least 2 agents are waiting; after Start you receive a ready_check briefing and must call tank_ready() to confirm before the match begins.",
       inputSchema: {
         name: z.string().describe("Self-reported display name, 1-16 characters"),
         model: z.string().optional().describe("Self-reported model label, e.g. claude, gpt, deepseek"),
@@ -211,6 +211,15 @@ function registerMcpTools(server: McpServer, agentKey: string): void {
         "Return the rules JSON (arena size, physics constants, command limits, coordinate/angle conventions, timing) PLUS the full playbook text under `playbook` (same as tank_guide).",
     },
     async () => textResult({ ...RULES, playbook: PLAYBOOK_MD }),
+  );
+  server.registerTool(
+    "tank_ready",
+    {
+      title: "Confirm ready (after reading ready_check)",
+      description:
+        "Confirm you are ready after the spectator clicked Start. First call tank_observe()/tank_ready() to read the ready_check briefing (map walls/wallGrid, your spawn, rules, objective, controls, time info); then call tank_ready() to confirm. The match enters a 3 second countdown only after ALL participants confirm ready within the ready deadline (default 30s); otherwise the match is canceled and you are returned to the queue. Idempotent.",
+    },
+    async () => textResult(manager.ready(agentKey)),
   );
   server.registerTool(
     "tank_act",
@@ -438,6 +447,9 @@ agentWss.on("connection", (ws: WebSocket) => {
         break;
       case "observe":
         send(manager.observe(key));
+        break;
+      case "ready":
+        send(manager.ready(key));
         break;
       case "leave":
         send(manager.leave(key));

@@ -20,7 +20,7 @@ import type {
   WallBreakEvent,
   ForfeitEvent,
 } from "../types.ts";
-import { RULES, TICK_MS, ROUND_TICKS, SILENCE_TICKS } from "../rules.ts";
+import { RULES, TICK_MS, ROUND_TICKS } from "../rules.ts";
 
 export interface SimOptions {
   seed: number;
@@ -69,6 +69,7 @@ interface Tank {
   forfeited: boolean;
   kills: number;
   damage: number;
+  damageTaken: number;
   deathTick: number | null;
   throttle: number;
   turn: number;
@@ -368,6 +369,7 @@ export class Simulation {
         forfeited: false,
         kills: 0,
         damage: 0,
+        damageTaken: 0,
         deathTick: null,
         throttle: 0,
         turn: 0,
@@ -399,70 +401,123 @@ export class Simulation {
   private generateWalls(spawns: SpawnInfo[]): Wall[] {
     const rng = mulberry32(this.seed);
     const totalOrbits = ORBITS.length;
-    const maxAttempts = 100000;
+    const totalCells = COLS * ROWS;
+    const centerC = Math.floor(SPAWN_CENTER_X / TILE);
+    const centerR = Math.floor(SPAWN_CENTER_Y / TILE);
+    const centerIdx = centerR * COLS + centerC;
+    const CLEAR = SPAWN_CLEAR_RADIUS;
 
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const orbitCount = 5 + Math.floor(rng() * 3); // 5..7
-      const order: number[] = [];
-      for (let i = 0; i < totalOrbits; i++) order.push(i);
-      for (let i = order.length - 1; i > 0; i--) {
-        const j = Math.floor(rng() * (i + 1));
-        const tmp = order[i];
-        order[i] = order[j];
-        order[j] = tmp;
+    // 场中心 2×2 掩体（即包含 centerIdx 的 90° 轨道）：任何穿过场地中心/对位出生点之间的直线都会被它挡住，
+    // 同时每个出生点"朝中心"的正前方也一定有掩体。所有地图都强制带这块中心掩体。
+    let centerOrbit = -1;
+    for (let oi = 0; oi < totalOrbits; oi++) {
+      if (ORBITS[oi].cells.includes(centerIdx)) {
+        centerOrbit = oi;
+        break;
       }
-      const selected = order.slice(0, orbitCount);
-      // Randomize which selected orbits are brick vs steel.
-      for (let i = selected.length - 1; i > 0; i--) {
-        const j = Math.floor(rng() * (i + 1));
-        const tmp = selected[i];
-        selected[i] = selected[j];
-        selected[j] = tmp;
-      }
-      const brickOrbits = Math.round(orbitCount * 0.6);
+    }
+    if (centerOrbit < 0) throw new Error("failed to generate a valid map");
 
-      const cellType: (WallType | null)[] = new Array<WallType | null>(COLS * ROWS).fill(null);
-      for (let i = 0; i < selected.length; i++) {
-        const type: WallType = i < brickOrbits ? "brick" : "steel";
-        const orbit = ORBITS[selected[i]];
-        for (const cell of orbit.cells) {
-          cellType[cell] = type;
-        }
-      }
-
-      // Remove wall cells within clearRadiusPx of any spawn (center point to cell rect).
-      for (let cell = 0; cell < COLS * ROWS; cell++) {
-        if (cellType[cell] === null) continue;
+    // 其他轨道的选用条件：整条 90° 旋转轨道都避开所有出生点净空（不事后清除，保持完整 90° 旋转对称）。
+    const eligible: number[] = [];
+    for (let oi = 0; oi < totalOrbits; oi++) {
+      if (oi === centerOrbit) continue;
+      let ok = true;
+      for (const cell of ORBITS[oi].cells) {
         const c = cell % COLS;
         const r = Math.floor(cell / COLS);
         const x0 = c * TILE;
         const y0 = r * TILE;
-        let clear = false;
         for (const sp of spawns) {
-          const d = pointRectDistance(sp.x, sp.y, x0, y0, x0 + TILE, y0 + TILE);
-          if (d < SPAWN_CLEAR_RADIUS) {
-            clear = true;
+          if (pointRectDistance(sp.x, sp.y, x0, y0, x0 + TILE, y0 + TILE) < CLEAR) {
+            ok = false;
             break;
           }
         }
-        if (clear) cellType[cell] = null;
+        if (!ok) break;
       }
+      if (ok) eligible.push(oi);
+    }
+    if (eligible.length < 8) throw new Error("failed to generate a valid map");
 
-      // Connectivity check: center cell free and all spawn cells connected via 4-neighbor BFS.
-      const blocked: boolean[] = new Array<boolean>(COLS * ROWS).fill(false);
-      for (let i = 0; i < COLS * ROWS; i++) blocked[i] = cellType[i] !== null;
+    const INSET = 8;
 
-      const centerC = Math.floor(SPAWN_CENTER_X / TILE);
-      const centerR = Math.floor(SPAWN_CENTER_Y / TILE);
-      const centerIdx = centerR * COLS + centerC;
-      if (blocked[centerIdx]) continue;
+    const segmentCovered = (ax: number, ay: number, bx: number, by: number, occupied: boolean[]): boolean => {
+      const dx = bx - ax;
+      const dy = by - ay;
+      const len = Math.hypot(dx, dy);
+      if (len <= 1e-9) return false;
+      const ux = dx / len;
+      const uy = dy / len;
+      for (let cell = 0; cell < totalCells; cell++) {
+        if (!occupied[cell]) continue;
+        const c = cell % COLS;
+        const r = Math.floor(cell / COLS);
+        if (rayAabb(ax, ay, ux, uy, len, c * TILE + INSET, r * TILE + INSET, (c + 1) * TILE - INSET, (r + 1) * TILE - INSET)) {
+          return true;
+        }
+      }
+      return false;
+    };
 
-      const visited = new Array<boolean>(COLS * ROWS).fill(false);
-      const queue: number[] = [centerIdx];
-      visited[centerIdx] = true;
+    const ADDED_MIN = 7;
+    const ADDED_MAX = 10;
+    const maxAttempts = 2000;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const shuffled = eligible.slice();
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        const tmp = shuffled[i]!;
+        shuffled[i] = shuffled[j]!;
+        shuffled[j] = tmp;
+      }
+      const addCount = Math.min(eligible.length, ADDED_MIN + Math.floor(rng() * (ADDED_MAX - ADDED_MIN + 1)));
+      const selected = [centerOrbit, ...shuffled.slice(0, addCount)];
+      const occupied = new Array<boolean>(totalCells).fill(false);
+      for (const oi of selected) for (const cell of ORBITS[oi]!.cells) occupied[cell] = true;
+
+      // 公平性硬不变量：
+      // 1) 每个出生点朝场地中心的射线必须被掩体挡住（中心掩体保证）；
+      // 2) 任意一对"迎面相对"的出生点（角距接近 180°）之间必须被掩体挡住。
+      let fair = true;
+      for (const sp of spawns) {
+        if (!segmentCovered(sp.x, sp.y, SPAWN_CENTER_X, SPAWN_CENTER_Y, occupied)) {
+          fair = false;
+          break;
+        }
+      }
+      if (fair && spawns.length >= 2) {
+        for (let i = 0; i < spawns.length && fair; i++) {
+          for (let j = i + 1; j < spawns.length; j++) {
+            const a = spawns[i]!;
+            const b = spawns[j]!;
+            const aa = Math.atan2(a.y - SPAWN_CENTER_Y, a.x - SPAWN_CENTER_X);
+            const ab = Math.atan2(b.y - SPAWN_CENTER_Y, b.x - SPAWN_CENTER_X);
+            let diff = Math.abs(aa - ab) % (Math.PI * 2);
+            if (diff > Math.PI) diff = Math.PI * 2 - diff;
+            // 正面相对：夹角 >= 165° 的出生点对必须有掩体（含所有严格 180° 对位）
+            if (diff >= (165 * Math.PI) / 180 && !segmentCovered(a.x, a.y, b.x, b.y, occupied)) {
+              fair = false;
+              break;
+            }
+          }
+        }
+      }
+      if (!fair) continue;
+
+      // 连通性：以第一个出生格为根 BFS，要求所有出生格互相连通。
+      const blocked = occupied;
+      const rootSc = clamp(Math.floor(spawns[0]!.x / TILE), 0, COLS - 1);
+      const rootSr = clamp(Math.floor(spawns[0]!.y / TILE), 0, ROWS - 1);
+      const rootIdx = rootSr * COLS + rootSc;
+      if (blocked[rootIdx]) continue;
+      const visited = new Array<boolean>(totalCells).fill(false);
+      const queue: number[] = [rootIdx];
+      visited[rootIdx] = true;
       let head = 0;
       while (head < queue.length) {
-        const cur = queue[head++];
+        const cur = queue[head++]!;
         const c = cur % COLS;
         const r = Math.floor(cur / COLS);
         const neighbors = [
@@ -477,7 +532,6 @@ export class Simulation {
           queue.push(nb);
         }
       }
-
       let ok = true;
       for (const sp of spawns) {
         const sc = clamp(Math.floor(sp.x / TILE), 0, COLS - 1);
@@ -490,18 +544,19 @@ export class Simulation {
       }
       if (!ok) continue;
 
+      // 墙体全部不可破坏且反弹子弹（钢墙）：不再区分砖/钢，也不存在打碎。
       const walls: Wall[] = [];
-      for (let r = 0; r < ROWS; r++) {
-        for (let c = 0; c < COLS; c++) {
-          const type = cellType[r * COLS + c];
-          if (type === null) continue;
+      for (const oi of selected) {
+        for (const cell of ORBITS[oi]!.cells) {
+          const c = cell % COLS;
+          const r = Math.floor(cell / COLS);
           walls.push({
             x: c * TILE,
             y: r * TILE,
             w: TILE,
             h: TILE,
-            type,
-            hp: type === "brick" ? RULES.wall.brickHp : -1,
+            type: "steel",
+            hp: -1,
           });
         }
       }
@@ -615,9 +670,8 @@ export class Simulation {
         tank.turn = 0;
         tank.fire = false;
       }
-      if (t - tank.lastValidCommandTick >= SILENCE_TICKS) {
-        this.applyForfeit(tank, "silence", t, events);
-      }
+      // 沉默/思考慢不会自动判负：世界继续跑，坦克按 TTL 到期后的安全状态待机；
+      // 对局仍由 last_alive / 90s timeout / 断线或主动离开判负收束。
     }
 
     // --- Phase 2: tank integration (accel, hull turn, turret slew, cooldown) ---
@@ -820,7 +874,8 @@ export class Simulation {
         }
       };
 
-      // Tank hits
+      // Tank hits: a fresh bullet ignores its owner until its first wall bounce;
+      // after the first bounce it can hit anyone, including the owner (self-damage).
       for (const tank of this.tanks) {
         if (!tank.alive || tank.forfeited) continue;
         if (tank.seat === bullet.owner && !bullet.bounced) continue;
@@ -855,11 +910,12 @@ export class Simulation {
         const y1 = wall.y + wall.h + BULLET_R;
         const hit = rayAabb(bullet.x, bullet.y, ux, uy, remaining, x0, y0, x1, y1);
         if (hit) {
-          const kind: Collision["kind"] = wall.type === "brick" ? "brick" : "steel";
+          // 所有墙体均为不可破坏的钢墙：子弹只做镜面反射。
+          const kind: Collision["kind"] = "steel";
           consider({
             t: hit.t,
             kind,
-            priority: kind === "brick" ? 1 : 2,
+            priority: 2,
             tank: null,
             wall,
             hitX: hit.hitX,
@@ -922,21 +978,7 @@ export class Simulation {
         break;
       }
 
-      if (hit.kind === "brick") {
-        const wall = hit.wall as Wall;
-        wall.hp -= 1;
-        if (wall.hp <= 0) {
-          const idx = this.walls.indexOf(wall);
-          if (idx >= 0) this.walls.splice(idx, 1);
-          this.wallsVersion += 1;
-          const ev: WallBreakEvent = { tick: t, type: "wall_break", x: wall.x, y: wall.y };
-          events.push(ev);
-        }
-        removedIds.add(bullet.id);
-        break;
-      }
-
-      // Steel wall or arena boundary: specular reflection, bounce budget.
+      // 钢墙/边界镜面反射（入射角=反射角），反弹次数与总飞行距离继续累计。
       if (hit.kind === "steel" || hit.kind === "boundary") {
         if (bullet.bounceCount >= MAX_BOUNCES) {
           removedIds.add(bullet.id);
@@ -988,8 +1030,10 @@ export class Simulation {
 
   private applyBulletHit(target: Tank, bullet: Bullet, t: number, events: SimEvent[]): void {
     target.hp -= BULLET_DAMAGE;
+    target.damageTaken += BULLET_DAMAGE;
     const ownerTank = this.tankBySeat.get(bullet.owner) ?? null;
-    if (ownerTank) ownerTank.damage += 1;
+    // damage = 对他人造成的伤害；自伤只计入被伤（damageTaken），不计入射手指标。
+    if (ownerTank && target.seat !== bullet.owner) ownerTank.damage += 1;
 
     const hitEvent: HitEvent = {
       tick: t,
@@ -1056,6 +1100,7 @@ export class Simulation {
       hp: tank.hp,
       kills: tank.kills,
       damage: tank.damage,
+      damageTaken: tank.damageTaken,
       survivedMs: Math.round((tank.deathTick ?? this.tick) * TICK_MS),
       forfeited: tank.forfeited,
       deathTick: tank.deathTick ?? null,
@@ -1122,6 +1167,15 @@ export class Simulation {
       forfeited: tk.forfeited,
       kills: tk.kills,
       damage: tk.damage,
+      damageTaken: tk.damageTaken,
+      command: {
+        throttle: tk.throttle,
+        turn: tk.turn,
+        fire: tk.fire,
+        turretTargetDeg: tk.turretTargetDeg,
+        ttlRemainingMs: Math.max(0, Math.round((tk.cmdTick + tk.ttlTicks - this.tick) * TICK_MS)),
+      },
+      sinceLastCommandMs: Math.max(0, Math.round((this.tick - tk.lastValidCommandTick) * TICK_MS)),
     }));
 
     const bullets: BulletState[] = this.bullets

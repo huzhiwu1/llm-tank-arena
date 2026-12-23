@@ -28,6 +28,9 @@ const els = {
   hudAlive: $('hudAlive'),
   hudAliveTotal: $('hudAliveTotal'),
   killBanner: $('killBanner'),
+  readyOverlay: $('readyOverlay'),
+  readySub: $('readySub'),
+  readyList: $('readyList'),
   countdownOverlay: $('countdownOverlay'),
   countdownDigits: $('countdownDigits'),
   rosterChips: $('rosterChips'),
@@ -90,6 +93,7 @@ function reasonLabel(reason) {
 function cancelLabel(reason) {
   switch (reason) {
     case 'not_enough_players': return '人数不足（剩余不足 2 位）';
+    case 'ready_timeout': return '准备超时（有 AI 未确认就绪）';
     case 'all_forfeited': return '全员失联判负';
     default: return asStr(reason, '未知原因');
   }
@@ -113,8 +117,9 @@ function sanitizeWallsClient(raw) {
     const hh = asNum(w.h, 60);
     if (!Number.isFinite(x) || !Number.isFinite(y) || ww <= 0 || hh <= 0) continue;
     const type = w.type === 'brick' ? 'brick' : 'steel';
-    const hp = asNum(w.hp, type === 'brick' ? 2 : 1);
-    if (hp <= 0) continue;
+    const hp = asNum(w.hp, type === 'brick' ? 2 : -1);
+    // 钢墙/不可破坏墙 hp=-1：只有砖墙 hp<=0 才视为已破坏；钢墙必须保留渲染
+    if (type === 'brick' && hp <= 0) continue;
     out.push({ x, y, w: ww, h: hh, type, hp });
   }
   return out;
@@ -310,6 +315,7 @@ function handleRaw(data) {
   try {
     switch (type) {
       case 'lobby': onLobby(msg); break;
+      case 'ready_update': onReadyUpdate(msg); break;
       case 'match_started': onMatchStarted(msg); break;
       case 'spectate_state': onSpectateState(msg); break;
       case 'match_end': onMatchEnd(msg); break;
@@ -714,6 +720,55 @@ function onLobby(msg) {
   }
 }
 
+function onReadyUpdate(msg) {
+  const now = performance.now();
+  clearResultTimers();
+  hideResultOverlay();
+  hideCancelBanner();
+  clearKillBanner();
+  const matchId = asStr(msg.matchId, '');
+  const rawPlayers = asArr(msg.players);
+  const players = rawPlayers.map((p, i) => {
+    if (!p || typeof p !== 'object') return null;
+    return {
+      seat: asNum(p.seat, i),
+      name: asStr(p.name, `Tank ${i}`),
+      model: asStr(p.model, ''),
+      color: safeColor(p.color, fallbackColor(i)),
+      ready: p.ready === true,
+      forfeited: p.forfeited === true,
+    };
+  }).filter(Boolean).sort((a, b) => a.seat - b.seat);
+  const readyCount = Math.max(0, Math.round(asNum(msg.readyCount, 0)));
+  const total = Math.max(0, Math.round(asNum(msg.total, players.length)));
+  const remainingMs = Math.max(0, asNum(msg.remainingMs, 0));
+
+  // Stop showing countdown when a new preparing phase arrives (e.g. after refresh).
+  els.countdownOverlay.hidden = true;
+  els.stageHud.hidden = true;
+  els.battlePanel.hidden = true;
+  els.lobbyPanel.hidden = false;
+  view.phase = 'preparing';
+  view.active = { matchId, phase: 'preparing' };
+  view.startPendingUntil = 0;
+  setStageMeta('AI 准备确认中 · 全部确认后 3 秒倒计时');
+
+  setText(els.readySub, `${readyCount} / ${total} 已确认就绪 · 最长等待 ${Math.ceil(remainingMs / 1000)}s`);
+  els.readyList.textContent = '';
+  for (const p of players) {
+    const row = el('div', 'ready-row' + (p.forfeited ? ' is-gone' : p.ready ? ' is-ready' : ''));
+    const dot = el('span', 'r-color');
+    dot.style.background = p.color;
+    dot.style.boxShadow = `0 0 8px ${p.color}`;
+    row.append(dot, el('span', 'r-name', p.name));
+    if (p.model) row.appendChild(el('span', 'r-model', p.model));
+    row.appendChild(el('span', 'r-status', p.forfeited ? '已离开' : p.ready ? '✓ 已就绪' : '… 准备中'));
+    els.readyList.appendChild(row);
+  }
+  els.readyOverlay.hidden = false;
+  updateLobbyUI(now, true);
+}
+
 function onMatchStarted(msg) {
   const now = performance.now();
   clearResultTimers();
@@ -763,6 +818,7 @@ function onMatchStarted(msg) {
   resetFeed();
   resetScoreboard();
 
+  els.readyOverlay.hidden = true;
   if (startsInMs > 50) {
     view.phase = 'countdown';
     view.active = { matchId, phase: 'countdown' };
@@ -1070,6 +1126,7 @@ function onMatchEnd(msg) {
   view.result = { matchId, reason, durationMs, ranking, winner, shownAt: now };
 
   els.countdownOverlay.hidden = true;
+  els.readyOverlay.hidden = true;
   els.stageHud.hidden = true;
   els.killBanner.classList.remove('is-show');
   els.lobbyPanel.hidden = true;
@@ -1199,6 +1256,7 @@ function onMatchCanceled(msg) {
   view.startPendingUntil = 0;
   renderer.clearMatch();
   els.countdownOverlay.hidden = true;
+  els.readyOverlay.hidden = true;
   els.stageHud.hidden = true;
   els.lobbyPanel.hidden = false;
   els.battlePanel.hidden = true;
@@ -1235,6 +1293,7 @@ function goLobby() {
   view.startPendingUntil = 0;
   renderer.clearMatch();
   els.countdownOverlay.hidden = true;
+  els.readyOverlay.hidden = true;
   els.stageHud.hidden = true;
   els.killBanner.classList.remove('is-show');
   els.battlePanel.hidden = true;
@@ -1272,6 +1331,7 @@ function resetOnDisconnect() {
   view.queueSignature = '';
   renderer.clearMatch();
   els.countdownOverlay.hidden = true;
+  els.readyOverlay.hidden = true;
   els.stageHud.hidden = true;
   els.lobbyPanel.hidden = false;
   els.battlePanel.hidden = true;

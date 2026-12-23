@@ -23,7 +23,7 @@ except ImportError:
     print("missing dependency: pip install websockets", file=sys.stderr)
     sys.exit(1)
 
-ARENA = 720.0
+ARENA = 960.0
 MARGIN = 18.0  # tank radius 16 + 2px padding
 SEND_GAP_S = 0.4  # send at most ~every 400ms (don't flood)
 CHANGE_GAP_S = 0.12  # ...but react quickly when the decision changes
@@ -231,9 +231,27 @@ class Agent:
                 f"color={msg.get('color')} position={msg.get('position')}/{msg.get('queueSize')}",
                 flush=True,
             )
+        elif mtype == "ready_check":
+            # 观战页点击开始后：读地图/出生点/规则/简报，再确认就绪；全员确认后才会 3 秒倒计时开打。
+            self.reset_match()
+            if isinstance(msg.get("walls"), list):
+                self.walls = list(msg.get("walls") or [])
+            self.my_seat = msg.get("seat")
+            spawn = msg.get("spawn") or {}
+            print(
+                f"[agent] ready_check match={msg.get('matchId')} seat={self.my_seat} "
+                f"spawn=({round(spawn.get('x', 0))},{round(spawn.get('y', 0))}) "
+                f"ready={msg.get('readyCount')}/{msg.get('total')} deadline={msg.get('readyTimeoutMs')}ms -> sending ready",
+                flush=True,
+            )
+            await self.send({"type": "ready"})
+        elif mtype == "ready_ack":
+            print(f"[agent] ready_ack {msg.get('readyCount')}/{msg.get('total')} allReady={msg.get('allReady')}", flush=True)
+        elif mtype == "ready_waiting":
+            print(f"[agent] waiting for other AIs to ready ({msg.get('readyCount')}/{msg.get('total')})", flush=True)
         elif mtype == "match_started":
             self.reset_match()
-            self.walls = list(msg.get("walls") or [])
+            self.walls = list(msg.get("walls") or self.walls or [])
             self.my_seat = msg.get("seat")
             print(
                 f"[agent] match {msg.get('matchId')} starts in {msg.get('startsInMs')}ms "

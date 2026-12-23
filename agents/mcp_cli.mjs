@@ -10,7 +10,8 @@
 //   rules                             调用 tank_rules（规则 JSON + playbook）
 //   join --name <name> [--model <m>]  调用 tank_join
 //   observe                           调用 tank_observe
-//   wait [--timeout 120] [--interval 500]   轮询 tank_observe，直到返回 match_started/countdown/state/match_end（或超时）
+//   ready [--timeout 60]              调用 tank_ready 确认就绪，并自动阻塞到 playing 的第一个 state（或 match_end）
+//   wait [--timeout 120] [--interval 500]   轮询 tank_observe，直到返回 ready_check/state/match_end/match_canceled（或超时）
 //   act --throttle <n> --turn <n> --turret <deg> --fire <true|false> [--ttl 1500]
 //                                     调用 tank_act；打印返回的状态 JSON
 //   leave                             调用 tank_leave
@@ -220,8 +221,45 @@ async function main() {
     case "observe":
       console.log(await callTool("tank_observe", {}));
       break;
+    case "ready": {
+      // 确认就绪后自动阻塞等待 playing 的 state（或 match_end/match_canceled/error），
+      // 把 ready_check→ready→match_started→countdown→state 合并成 1 次工具调用，少一轮 LLM 往返。
+      const first = await callTool("tank_ready", {});
+      let firstMsg;
+      try {
+        firstMsg = JSON.parse(first);
+      } catch {
+        console.log(first);
+        break;
+      }
+      if (firstMsg && ["ready_check", "error"].includes(firstMsg.type)) {
+        // 还没读过 ready_check 简报（或不在准备阶段）：把消息原样给 agent 处理
+        console.log(first);
+        break;
+      }
+      const timeoutMs = num(args.timeout, 60) * 1000;
+      const intervalMs = num(args.interval, 250);
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const text = await callTool("tank_observe", {});
+        let msg;
+        try {
+          msg = JSON.parse(text);
+        } catch {
+          console.log(text);
+          return;
+        }
+        if (msg && ["state", "match_end", "match_canceled", "error", "ready_check"].includes(msg.type)) {
+          console.log(text);
+          return;
+        }
+        await new Promise((r) => setTimeout(r, intervalMs));
+      }
+      throw new Error(`ready timed out waiting for playing state after ${timeoutMs}ms (ack=${JSON.stringify(firstMsg)})`);
+    }
     case "wait": {
-      // 阻塞式轮询 tank_observe，直到对局真正进入 playing（state）或结束；忽略 queued/countdown/match_started
+      // 阻塞式轮询 tank_observe：忽略 queued/idle/ready_waiting/countdown/match_started，
+      // 直到 ready_check / state(playing) / match_end / match_canceled / error。
       const timeoutMs = num(args.timeout, 120) * 1000;
       const intervalMs = num(args.interval, 500);
       const deadline = Date.now() + timeoutMs;
@@ -234,7 +272,7 @@ async function main() {
           console.log(text);
           return;
         }
-        if (msg && ["state", "match_end", "error"].includes(msg.type)) {
+        if (msg && ["ready_check", "state", "match_end", "match_canceled", "error"].includes(msg.type)) {
           console.log(text);
           return;
         }

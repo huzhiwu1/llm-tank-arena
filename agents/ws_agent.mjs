@@ -17,7 +17,7 @@ const NAME = arg("name", process.env.AGENT_NAME || "NodeBot");
 const MODEL = arg("model", process.env.AGENT_MODEL || "node-sample");
 const REJOIN = process.env.REJOIN === "1";
 
-const ARENA = 720;
+const ARENA = 960;
 const MARGIN = 18; // tank radius 16 + 2px padding
 const SEND_GAP_MS = 400; // send at most ~every 400ms (don't flood)
 const CHANGE_GAP_MS = 120; // ...but react quickly when the decision changes
@@ -171,9 +171,26 @@ function handle(msg) {
     case "queued":
       console.log(`[agent] queued as ${msg.name} (${msg.model || "-"}) color=${msg.color} position=${msg.position}/${msg.queueSize}`);
       break;
+    case "ready_check":
+      // 观战页点击开始后：先读地图/出生点/规则/玩法简报，再确认就绪；全员确认后才会 3 秒倒计时开打。
+      if (Array.isArray(msg.walls)) walls = msg.walls;
+      mySeat = msg.seat;
+      resetMatch();
+      walls = Array.isArray(msg.walls) ? msg.walls : walls;
+      console.log(
+        `[agent] ready_check match=${msg.matchId} seat=${msg.seat} spawn=(${Math.round(msg.spawn?.x ?? 0)},${Math.round(msg.spawn?.y ?? 0)}) ready=${msg.readyCount}/${msg.total} deadline=${msg.readyTimeoutMs}ms -> sending ready`,
+      );
+      send({ type: "ready" });
+      break;
+    case "ready_ack":
+      console.log(`[agent] ready_ack ${msg.readyCount}/${msg.total} allReady=${msg.allReady}`);
+      break;
+    case "ready_waiting":
+      console.log(`[agent] waiting for other AIs to ready (${msg.readyCount}/${msg.total})`);
+      break;
     case "match_started":
       resetMatch();
-      walls = Array.isArray(msg.walls) ? msg.walls : [];
+      walls = Array.isArray(msg.walls) ? msg.walls : walls;
       mySeat = msg.seat;
       console.log(`[agent] match ${msg.matchId} starts in ${msg.startsInMs}ms seat=${msg.seat} name=${msg.name} seed=${msg.seed}`);
       break;

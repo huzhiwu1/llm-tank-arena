@@ -65,6 +65,10 @@ class WsClient {
     this.ws.send(JSON.stringify(msg));
   }
 
+  has(pred: (m: AnyMsg) => boolean): boolean {
+    return this.buffer.some(pred);
+  }
+
   next(pred: (m: AnyMsg) => boolean, timeoutMs = 6000): Promise<AnyMsg> {
     const idx = this.buffer.findIndex(pred);
     if (idx >= 0) return Promise.resolve(this.buffer.splice(idx, 1)[0]!);
@@ -79,7 +83,8 @@ class WsClient {
       const timer = setTimeout(() => {
         const i = this.waiters.indexOf(waiter);
         if (i >= 0) this.waiters.splice(i, 1);
-        reject(new Error(`timeout waiting for ws message; buffered=${JSON.stringify(this.buffer.slice(-5))}`));
+        const types = this.buffer.map((b) => b.type);
+        reject(new Error(`timeout waiting for ws message; buffered types=${JSON.stringify(types)}`));
       }, timeoutMs);
       this.waiters.push(waiter);
     });
@@ -129,6 +134,38 @@ async function startAgent(name: string, model?: string): Promise<{ ws: WsClient;
   return { ws, queued };
 }
 
+function assertReadyCheck(msg: AnyMsg, expected: { seat?: number; total?: number } = {}): void {
+  assert.equal(msg.type, "ready_check");
+  assert.equal(msg.phase, "preparing");
+  assert.equal(msg.rulesVersion, "1.1");
+  assert.equal(msg.rules.arena.width, 960);
+  assert.equal(msg.rules.bullet.speed, 240);
+  assert.equal(msg.rules.tank.fireCooldownMs, 1500);
+  assert.equal(msg.rules.command.ttlMsDefault, 4000);
+  assert.equal(msg.rules.command.ttlMsMax, 8000);
+  assert.equal(msg.rules.silenceForfeit, false);
+  assert.equal(msg.readyTimeoutMs, 30000);
+  assert.equal(typeof msg.serverTimeMs, "number");
+  assert.ok(msg.readyDeadlineAtMs > msg.serverTimeMs);
+  assert.ok(Array.isArray(msg.walls) && msg.walls.length > 0);
+  assert.equal(msg.walls.every((w: AnyMsg) => w.type === "steel" && w.hp === -1), true);
+  assert.equal(Array.isArray(msg.wallGrid), true);
+  assert.equal(msg.wallGrid.length, 16);
+  assert.equal(msg.wallGrid.every((r: string) => typeof r === "string" && r.length === 16), true);
+  assert.equal(typeof msg.spawn.x, "number");
+  assert.equal(typeof msg.spawn.hullDeg, "number");
+  assert.equal(typeof msg.briefing.objective, "string");
+  assert.equal(typeof msg.briefing.controls, "string");
+  assert.equal(typeof msg.briefing.rules, "string");
+  assert.ok(msg.briefing.rules.includes("240 px/s"));
+  assert.ok(msg.briefing.rules.includes("自伤"));
+  assert.equal(typeof msg.briefing.timeAndInfo, "string");
+  assert.equal(typeof msg.briefing.readyAction, "string");
+  assert.ok(msg.briefing.controls.includes("1500ms"));
+  if (expected.seat !== undefined) assert.equal(msg.seat, expected.seat);
+  if (expected.total !== undefined) assert.equal(msg.total, expected.total);
+}
+
 before(async () => {
   port = await freePort();
   base = `http://127.0.0.1:${port}`;
@@ -148,11 +185,6 @@ before(async () => {
 });
 
 after(async () => {
-  try {
-    await fetch(`${base}/api/start`, { method: "POST" }).catch(() => {});
-  } catch {
-    // ignore
-  }
   if (child) {
     child.kill("SIGTERM");
     const exited = await Promise.race([
@@ -163,13 +195,21 @@ after(async () => {
   }
 });
 
-test("WS lifecycle: queue, duplicate name, manual start, countdown, state, disconnect forfeit, rejoin", async () => {
+test("WS lifecycle: queue, duplicate name, start → ready_check → all ready → countdown → state → forfeit → rejoin", async () => {
   const rulesRes = await fetch(`${base}/api/rules`);
   assert.equal(rulesRes.status, 200);
   const rules = (await rulesRes.json()) as AnyMsg;
-  assert.equal(rules.rulesVersion, "1.0");
-  assert.equal(rules.arena.width, 720);
-  assert.equal(rules.maxPlayers, 12);
+  assert.equal(rules.rulesVersion, "1.1");
+  assert.equal(rules.arena.width, 960);
+  assert.equal(rules.arena.cols, 16);
+  assert.equal(rules.wall.indestructible, true);
+  assert.equal(rules.wall.reflect, "specular");
+  assert.equal(rules.bullet.speed, 240);
+  assert.equal(rules.bullet.selfHitBeforeFirstBounce, false);
+  assert.equal(rules.tank.fireCooldownMs, 1500);
+  assert.equal(rules.command.ttlMsDefault, 4000);
+  assert.equal(rules.command.ttlMsMax, 8000);
+  assert.equal(rules.silenceForfeit, false);
 
   const health = (await (await fetch(`${base}/healthz`)).json()) as AnyMsg;
   assert.equal(health.ok, true);
@@ -183,58 +223,113 @@ test("WS lifecycle: queue, duplicate name, manual start, countdown, state, disco
   assert.equal(a.queued.name, "Alice");
   assert.equal(a.queued.position, 1);
   assert.equal(a.queued.queueSize, 1);
-  assert.equal(typeof a.queued.color, "string");
 
   const b = await startAgent("Alice", "model-b");
   assert.equal(b.queued.type, "queued");
   assert.equal(b.queued.name, "Alice#2", "duplicate name should get #2 suffix");
   assert.equal(b.queued.position, 2);
-  assert.equal(b.queued.queueSize, 2);
 
   const lobby2 = await spec.next((m) => m.type === "lobby" && m.size === 2);
   assert.equal(lobby2.canStart, true);
-  assert.equal(lobby2.queue.length, 2);
-  assert.equal(lobby2.active, null);
 
-  // observer setup: agent act during countdown (pre-send command)
+  // click Start -> preparing phase (NOT started yet)
   spec.send({ type: "start" });
+
+  const readyA = await a.ws.next((m) => m.type === "ready_check");
+  const readyB = await b.ws.next((m) => m.type === "ready_check");
+  assertReadyCheck(readyA, { seat: 0, total: 2 });
+  assertReadyCheck(readyB, { seat: 1, total: 2 });
+  assert.notEqual(readyA.name, undefined);
+  assert.equal(readyA.players.length, 2);
+  assert.equal(readyA.readyCount, 0);
+
+  const readySpec0 = await spec.next((m) => m.type === "ready_update");
+  assert.equal(readySpec0.phase, "preparing");
+  assert.equal(readySpec0.readyCount, 0);
+  assert.equal(readySpec0.total, 2);
+  assert.equal(readySpec0.players.length, 2);
+  assert.equal(readySpec0.players.every((p: AnyMsg) => p.ready === false), true);
+  assert.ok(readySpec0.remainingMs > 0);
+
+  // A confirms first: partial ready, no countdown yet
+  a.ws.send({ type: "ready" });
+  const ackA = await a.ws.next((m) => m.type === "ready_ack");
+  assert.equal(ackA.seat, 0);
+  assert.equal(ackA.readyCount, 1);
+  assert.equal(ackA.total, 2);
+  assert.equal(ackA.allReady, false);
+  const readySpec1 = await spec.next((m) => m.type === "ready_update" && m.readyCount === 1);
+  assert.equal(readySpec1.players[0].ready, true);
+  assert.equal(readySpec1.players[1].ready, false);
+  await delay(120);
+  assert.equal(b.ws.has((m) => m.type === "match_started"), false, "must not start until everyone confirms");
+
+  // B confirms: all ready -> microtask starts 3s countdown
+  b.ws.send({ type: "ready" });
+  const ackB = await b.ws.next((m) => m.type === "ready_ack" && m.seat === 1);
+  assert.equal(ackB.readyCount, 2);
+  assert.equal(ackB.total, 2);
+  assert.equal(ackB.allReady, true);
 
   const matchedA = await a.ws.next((m) => m.type === "match_started");
   const matchedB = await b.ws.next((m) => m.type === "match_started");
   assert.equal(matchedA.phase, "countdown");
+  assert.equal(matchedA.rulesVersion, "1.1");
   assert.equal(matchedA.players.length, 2);
-  assert.equal(matchedA.rulesVersion, "1.0");
   assert.equal(Array.isArray(matchedA.walls), true);
+  assert.equal(matchedA.wallGrid.length, 16);
   assert.equal(typeof matchedA.spawn.x, "number");
-  assert.equal(typeof matchedA.spawn.hullDeg, "number");
+  assert.ok(matchedA.startsInMs > 0 && matchedA.startsInMs <= 3000);
+  assert.equal(typeof matchedA.serverTimeMs, "number");
   assert.equal(matchedA.seat, 0);
   assert.equal(matchedB.seat, 1);
-  assert.notEqual(matchedA.seed, undefined);
 
   const specStart = await spec.next((m) => m.type === "match_started");
+  assert.equal(specStart.phase, "countdown");
   assert.equal(specStart.players.length, 2);
   assert.equal(specStart.spawns.length, 2);
   assert.equal(Array.isArray(specStart.walls), true);
 
-  // pre-command during countdown; response should be countdown (or state if already playing)
+  // pre-command during countdown: response is countdown (with time info) or state
   a.ws.send({ type: "act", throttle: 0, turn: 0, turret: 90, fire: false, ttlMs: 1500 });
   const preA = await a.ws.next((m) => m.type === "countdown" || m.type === "state" || m.type === "error");
   assert.notEqual(preA.type, "error");
+  if (preA.type === "countdown") {
+    assert.equal(typeof preA.serverTimeMs, "number");
+    assert.equal(typeof preA.startsInMs, "number");
+  }
 
-  // invalid command should not kill the server
+  // invalid command should return error and not kill the server
   a.ws.send({ type: "act", throttle: "bad" });
   const bad = await a.ws.next((m) => m.type === "error" || m.type === "state");
-  if (bad.type === "error") assert.equal(bad.code, "invalid_command");
+  assert.equal(bad.type, "error");
+  assert.equal(bad.code, "invalid_command");
 
   const stateA = await a.ws.next((m) => m.type === "state", 7000);
   assert.equal(stateA.phase, "playing");
+  assert.equal(stateA.rulesVersion, "1.1");
   assert.equal(stateA.me.seat, 0);
   assert.equal(stateA.me.name, "Alice");
+  assert.equal(stateA.me.damage, 0);
+  assert.equal(stateA.me.damageTaken, 0);
+  assert.equal(stateA.me.kills, 0);
+  assert.equal(typeof stateA.me.command.ttlRemainingMs, "number");
+  assert.equal(typeof stateA.me.command.turretTargetDeg, "number");
+  assert.equal(typeof stateA.me.sinceLastCommandMs, "number");
+  assert.ok(stateA.me.sinceLastCommandMs >= 0);
+  assert.equal(typeof stateA.serverTimeMs, "number");
+  assert.equal(typeof stateA.time.serverTimeMs, "number");
+  assert.equal(typeof stateA.time.lastTickAtMs, "number");
+  assert.equal(stateA.time.tick, stateA.tick);
+  assert.ok(Math.abs(stateA.time.tickMs - 1000 / 30) < 1e-6);
+  assert.equal(typeof stateA.elapsedMs, "number");
+  assert.equal(stateA.wallGrid.length, 16);
   assert.equal(stateA.tanks.length, 1);
   assert.equal(stateA.tanks[0].seat, 1);
+  assert.equal(typeof stateA.tanks[0].damageTaken, "number");
+  assert.equal(typeof stateA.tanks[0].command.ttlRemainingMs, "number");
   assert.equal(Array.isArray(stateA.bullets), true);
   assert.equal(Array.isArray(stateA.events), true);
-  assert.equal(typeof stateA.remainingMs, "number");
   assert.ok(stateA.remainingMs <= 90000 && stateA.remainingMs > 0);
 
   const stateB = await b.ws.next((m) => m.type === "state", 7000);
@@ -244,6 +339,8 @@ test("WS lifecycle: queue, duplicate name, manual start, countdown, state, disco
   const specState = await spec.next((m) => m.type === "spectate_state", 7000);
   assert.equal(specState.tanks.length, 2);
   assert.equal(specState.phase, "playing");
+  assert.equal(typeof specState.serverTimeMs, "number");
+  assert.equal(specState.wallGrid.length, 16);
 
   // B disconnects mid-match -> forfeit -> match_end, A is sole non-forfeited -> winner
   b.ws.close();
@@ -253,6 +350,10 @@ test("WS lifecycle: queue, duplicate name, manual start, countdown, state, disco
   assert.equal(endA.ranking[0].seat, 0);
   assert.equal(endA.ranking[0].rank, 1);
   assert.equal(endA.ranking[0].name, "Alice");
+  assert.equal(typeof endA.durationMs, "number");
+  assert.ok(endA.durationMs < 10000, "durationMs only counts playing ticks");
+  assert.equal(typeof endA.endedAtMs, "number");
+  assert.equal(typeof endA.ranking[1].damageTaken, "number");
   assert.match(String(endA.matchId), /^m_/);
 
   const endSpec = await spec.next((m) => m.type === "match_end", 4000);
@@ -269,41 +370,41 @@ test("WS lifecycle: queue, duplicate name, manual start, countdown, state, disco
   a.ws.send({ type: "join", name: "Alice", model: "model-a" });
   const requeued = await a.ws.next((m) => m.type === "queued");
   assert.equal(requeued.position, 1);
-  assert.equal(requeued.queueSize, 1);
   a.ws.send({ type: "leave" });
   await a.ws.next((m) => m.type === "idle");
 
-  // queue should be empty again
   const lobbyEmpty = await spec.next((m) => m.type === "lobby" && m.size === 0);
   assert.equal(lobbyEmpty.canStart, false);
   spec.close();
   a.ws.close();
 });
 
-test("countdown cancel and requeue; /api/start manual start via HTTP", async () => {
+test("preparing: HTTP manual start, leave during preparing cancels + requeues; countdown cancel on close", async () => {
   const spec = await startSpectator();
   const c = await startAgent("Carol");
   const d = await startAgent("Dave");
   assert.equal(c.queued.type, "queued");
   assert.equal(d.queued.type, "queued");
 
-  // HTTP manual start
   const startRes = await fetch(`${base}/api/start`, { method: "POST" });
   assert.equal(startRes.status, 200);
   const started = (await startRes.json()) as AnyMsg;
   assert.equal(started.ok, true);
 
-  // second start while running -> 409 match_running
+  // second start while preparing/running -> 409 match_running
   const again = await fetch(`${base}/api/start`, { method: "POST" });
   assert.equal(again.status, 409);
-  const againBody = (await again.json()) as AnyMsg;
-  assert.equal(againBody.code, "match_running");
+  assert.equal(((await again.json()) as AnyMsg).code, "match_running");
 
-  await c.ws.next((m) => m.type === "match_started");
-  await d.ws.next((m) => m.type === "match_started");
-  await spec.next((m) => m.type === "match_started");
+  const readyC = await c.ws.next((m) => m.type === "ready_check");
+  const readyD = await d.ws.next((m) => m.type === "ready_check");
+  assertReadyCheck(readyC, { seat: 0, total: 2 });
+  assertReadyCheck(readyD, { seat: 1, total: 2 });
+  const specReady = await spec.next((m) => m.type === "ready_update");
+  assert.equal(specReady.readyCount, 0);
+  assert.equal(specReady.total, 2);
 
-  // Carol leaves during countdown -> only 1 non-forfeited -> cancel + Dave requeued
+  // Carol leaves during preparing -> only 1 non-forfeited -> cancel + Dave requeued
   c.ws.send({ type: "leave" });
   await c.ws.next((m) => m.type === "idle");
   const cancelD = await d.ws.next((m) => m.type === "match_canceled", 3000);
@@ -318,29 +419,35 @@ test("countdown cancel and requeue; /api/start manual start via HTTP", async () 
   // cannot start with only one waiting
   const one = await fetch(`${base}/api/start`, { method: "POST" });
   assert.equal(one.status, 409);
-  const oneBody = (await one.json()) as AnyMsg;
-  assert.equal(oneBody.code, "not_enough_players");
+  assert.equal(((await one.json()) as AnyMsg).code, "not_enough_players");
 
-  // Carol joins again -> start again; close both during countdown -> cancel, no crash
+  // Carol joins again -> HTTP start -> both ready -> countdown
   c.ws.send({ type: "join", name: "Carol" });
   await c.ws.next((m) => m.type === "queued");
   const start2 = await fetch(`${base}/api/start`, { method: "POST" });
   assert.equal(start2.status, 200);
+  await c.ws.next((m) => m.type === "ready_check");
+  await d.ws.next((m) => m.type === "ready_check");
+
+  c.ws.send({ type: "ready" });
+  await c.ws.next((m) => m.type === "ready_ack");
+  d.ws.send({ type: "ready" });
+  await d.ws.next((m) => m.type === "ready_ack" && m.allReady === true);
   await c.ws.next((m) => m.type === "match_started");
   await d.ws.next((m) => m.type === "match_started");
 
+  // close both during 3s countdown -> cancel, no crash
   c.ws.close();
   d.ws.close();
   await spec.next((m) => m.type === "match_canceled", 3000);
 
-  // server still healthy after abrupt disconnects
   await delay(150);
   const health = (await (await fetch(`${base}/healthz`)).json()) as AnyMsg;
   assert.equal(health.ok, true);
   spec.close();
 });
 
-test("MCP smoke: tools/list, join, rules, lazy match_started, act/observe, leave", async () => {
+test("MCP smoke: prompt/rules, join → ready_check → tank_ready → countdown → state with time/damage info", async () => {
   const spec = await startSpectator();
 
   const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`));
@@ -349,16 +456,23 @@ test("MCP smoke: tools/list, join, rules, lazy match_started, act/observe, leave
 
   const tools = await client.listTools();
   const names = tools.tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ["tank_act", "tank_guide", "tank_join", "tank_leave", "tank_observe", "tank_rules"]);
+  assert.deepEqual(names, [
+    "tank_act",
+    "tank_guide",
+    "tank_join",
+    "tank_leave",
+    "tank_observe",
+    "tank_ready",
+    "tank_rules",
+  ]);
 
-  // 完整 prompt 通过 MCP 标准能力自动下发：initialize instructions / prompt / resource
   const instructions = client.getInstructions();
   assert.equal(typeof instructions, "string");
-  assert.ok(instructions!.includes("tank_join"), "server instructions should carry playbook");
-  assert.ok(instructions!.includes("tank_act"), "server instructions should carry loop guidance");
+  assert.ok(instructions!.includes("tank_join"));
+  assert.ok(instructions!.includes("tank_ready"));
 
   const prompts = await client.listPrompts();
-  assert.ok(prompts.prompts.some((p) => p.name === "tank_playbook"), "prompt tank_playbook registered");
+  assert.ok(prompts.prompts.some((p) => p.name === "tank_playbook"));
   const promptRes = await client.getPrompt({ name: "tank_playbook" });
   assert.ok(JSON.stringify(promptRes.messages).includes("tank_join"));
 
@@ -368,7 +482,7 @@ test("MCP smoke: tools/list, join, rules, lazy match_started, act/observe, leave
   const guideRaw = await client.callTool({ name: "tank_guide", arguments: {} });
   const guideText = (guideRaw as any)?.content?.[0]?.text;
   assert.equal(typeof guideText, "string");
-  assert.ok(guideText.includes("tank_act") && guideText.includes("15"));
+  assert.ok(guideText.includes("tank_act") && guideText.includes("tank_ready"));
 
   const parse = (res: any): AnyMsg => {
     const text = res?.content?.[0]?.text;
@@ -377,38 +491,53 @@ test("MCP smoke: tools/list, join, rules, lazy match_started, act/observe, leave
   };
 
   const rules = parse(await client.callTool({ name: "tank_rules", arguments: {} }));
-  assert.equal(rules.rulesVersion, "1.0");
-  assert.equal(rules.bullet.speed, 420);
-  assert.equal(typeof rules.playbook, "string", "tank_rules also embeds playbook");
-  assert.ok(String(rules.playbook).includes("tank_join"));
+  assert.equal(rules.rulesVersion, "1.1");
+  assert.equal(rules.bullet.speed, 240);
+  assert.equal(rules.tank.fireCooldownMs, 1500);
+  assert.equal(typeof rules.playbook, "string");
+  assert.ok(String(rules.playbook).includes("tank_ready"));
+  assert.ok(String(rules.playbook).includes("sinceLastCommandMs"));
 
   const joined = parse(await client.callTool({ name: "tank_join", arguments: { name: "McpBot", model: "mcp-test" } }));
   assert.equal(joined.type, "queued");
   assert.equal(joined.position, 1);
-  assert.equal(joined.name, "McpBot");
 
-  // second agent over WS so we can start
   const w = await startAgent("WsPeer", "ws-test");
   assert.equal(w.queued.type, "queued");
 
   const started = await fetch(`${base}/api/start`, { method: "POST" });
   assert.equal(started.status, 200);
+  const wsReadyCheck = await w.ws.next((m) => m.type === "ready_check");
+  assertReadyCheck(wsReadyCheck, { seat: 1, total: 2 });
+
+  // MCP first call after Start: ready_check (map/spawn/rules/time briefing)
+  const mcpCheck = parse(await client.callTool({ name: "tank_observe", arguments: {} }));
+  assertReadyCheck(mcpCheck, { seat: 0, total: 2 });
+
+  // MCP confirms ready first
+  const mcpAck = parse(await client.callTool({ name: "tank_ready", arguments: {} }));
+  assert.equal(mcpAck.type, "ready_ack");
+  assert.equal(mcpAck.seat, 0);
+  assert.equal(mcpAck.readyCount, 1);
+  assert.equal(mcpAck.total, 2);
+  assert.equal(mcpAck.allReady, false);
+
+  // WS peer confirms ready -> all ready -> countdown
+  w.ws.send({ type: "ready" });
+  const wsAck = await w.ws.next((m) => m.type === "ready_ack" && m.seat === 1);
+  assert.equal(wsAck.allReady, true);
   await w.ws.next((m) => m.type === "match_started");
+  await spec.next((m) => m.type === "match_started");
 
-  // first MCP call after match start returns deferred match_started
-  const actResult = parse(
-    await client.callTool({
-      name: "tank_act",
-      arguments: { throttle: 0, turn: 0, turret: 90, fire: false, ttlMs: 1500 },
-    }),
-  );
-  assert.equal(actResult.type, "match_started");
-  assert.equal(actResult.seat, 0);
-  assert.equal(actResult.rulesVersion, "1.0");
-  assert.equal(Array.isArray(actResult.walls), true);
-  assert.equal(typeof actResult.spawn.x, "number");
+  // MCP next call returns deferred match_started (countdown)
+  const mcpStarted = parse(await client.callTool({ name: "tank_observe", arguments: {} }));
+  assert.equal(mcpStarted.type, "match_started");
+  assert.equal(mcpStarted.phase, "countdown");
+  assert.equal(mcpStarted.seat, 0);
+  assert.equal(mcpStarted.wallGrid.length, 16);
+  assert.equal(mcpStarted.rulesVersion, "1.1");
 
-  // poll observe until playing state arrives
+  // Poll until playing state arrives (3s countdown)
   let observed: AnyMsg = { type: "countdown" };
   const deadline = Date.now() + 7000;
   while (Date.now() < deadline) {
@@ -419,18 +548,28 @@ test("MCP smoke: tools/list, join, rules, lazy match_started, act/observe, leave
   assert.equal(observed.type, "state", `expected state, got ${JSON.stringify(observed)}`);
   assert.equal(observed.phase, "playing");
   assert.equal(observed.me.seat, 0);
+  assert.equal(observed.me.damage, 0);
+  assert.equal(observed.me.damageTaken, 0);
+  assert.equal(typeof observed.me.command.ttlRemainingMs, "number");
+  assert.equal(typeof observed.me.sinceLastCommandMs, "number");
+  assert.equal(typeof observed.serverTimeMs, "number");
+  assert.equal(typeof observed.time.lastTickAtMs, "number");
+  assert.equal(observed.time.silenceForfeit, false);
+  assert.equal(observed.wallGrid.length, 16);
   assert.equal(observed.tanks.length, 1);
   assert.equal(observed.tanks[0].name, "WsPeer");
+  assert.equal(typeof observed.tanks[0].damageTaken, "number");
 
   // act returns state with command accepted
   const acted = parse(
     await client.callTool({
       name: "tank_act",
-      arguments: { throttle: 1, turn: 0, turret: 45, fire: true, ttlMs: 1200 },
+      arguments: { throttle: 1, turn: 0, turret: 45, fire: true, ttlMs: 4000 },
     }),
   );
-  assert.ok(acted.type === "state" || acted.type === "error", `unexpected: ${JSON.stringify(acted)}`);
-  if (acted.type === "error") assert.notEqual(acted.code, "invalid_command");
+  assert.equal(acted.type, "state");
+  assert.equal(acted.me.command.fire, true);
+  assert.ok(acted.me.command.ttlRemainingMs > 0 && acted.me.command.ttlRemainingMs <= 4000);
 
   // leave -> forfeit own tank -> WS peer receives match_end
   const left = parse(await client.callTool({ name: "tank_leave", arguments: {} }));
@@ -440,7 +579,6 @@ test("MCP smoke: tools/list, join, rules, lazy match_started, act/observe, leave
   assert.equal(endW.ranking[0].name, "WsPeer");
   await spec.next((m) => m.type === "match_end", 3000);
 
-  // after leaving, the MCP session is idle (leaving forfeits the match and clears pending results)
   const after = parse(await client.callTool({ name: "tank_observe", arguments: {} }));
   assert.equal(after.type, "idle");
 

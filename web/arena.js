@@ -1,7 +1,7 @@
 // Canvas 2D arena renderer: procedural neon arcade visuals, 15Hz snapshot
 // interpolation to 60fps, bullet extrapolation, particles, shake and trails.
 
-const ARENA = 720;
+const ARENA = 960;
 const DEG = Math.PI / 180;
 const TAU = Math.PI * 2;
 const INTERP_DELAY_MS = 100;
@@ -9,7 +9,7 @@ const MAX_PARTICLES = 420;
 const MAX_RINGS = 26;
 const MAX_SNAPSHOTS = 12;
 const MAX_HP = 3;
-const COOLDOWN_MS = 600;
+const COOLDOWN_MS = 1500;
 const FLASH_MS = 160;
 
 const FALLBACK_COLORS = [
@@ -111,8 +111,9 @@ function sanitizeWalls(raw) {
     const hh = toNum(w.h, 60);
     if (!Number.isFinite(x) || !Number.isFinite(y) || ww <= 0 || hh <= 0) continue;
     const type = w.type === 'brick' ? 'brick' : 'steel';
-    const hp = toNum(w.hp, type === 'brick' ? 2 : 1);
-    if (hp <= 0) continue;
+    const hp = toNum(w.hp, type === 'brick' ? 2 : -1);
+    // 钢墙/不可破坏墙 hp=-1：只有砖墙 hp<=0 才视为已破坏；钢墙必须保留渲染
+    if (type === 'brick' && hp <= 0) continue;
     out.push({ x, y, w: ww, h: hh, type, hp });
   }
   return out;
@@ -187,8 +188,8 @@ export class ArenaRenderer {
       const seat = toNum(s.seat, -1);
       if (seat < 0 || !Number.isInteger(seat)) continue;
       this.spawns.set(seat, {
-        x: toNum(s.x, 360),
-        y: toNum(s.y, 360),
+        x: toNum(s.x, 480),
+        y: toNum(s.y, 480),
         hullDeg: normDeg(toNum(s.hullDeg, 0)),
         turretDeg: normDeg(toNum(s.turretDeg, 0)),
       });
@@ -196,7 +197,7 @@ export class ArenaRenderer {
     this.walls = sanitizeWalls(walls);
     this.initialTanks = [];
     for (const [seat, meta] of this.players) {
-      const sp = this.spawns.get(seat) || { x: 360, y: 360, hullDeg: 0, turretDeg: 0 };
+      const sp = this.spawns.get(seat) || { x: 480, y: 480, hullDeg: 0, turretDeg: 0 };
       this.initialTanks.push({
         seat,
         name: meta.name,
@@ -309,8 +310,8 @@ export class ArenaRenderer {
         name,
         model,
         color,
-        x: toNum(rt.x, 360),
-        y: toNum(rt.y, 360),
+        x: toNum(rt.x, 480),
+        y: toNum(rt.y, 480),
         hullDeg: normDeg(toNum(rt.hullDeg, 0)),
         turretDeg: normDeg(toNum(rt.turretDeg, 0)),
         speed: toNum(rt.speed, 0),
@@ -640,12 +641,12 @@ export class ArenaRenderer {
     try {
       rect = canvas.getBoundingClientRect();
     } catch {
-      rect = { width: 720, height: 720 };
+      rect = { width: ARENA, height: ARENA };
     }
-    let cssW = rect.width || canvas.clientWidth || 720;
-    let cssH = rect.height || canvas.clientHeight || cssW || 720;
-    if (!(cssW > 1)) cssW = 720;
-    if (!(cssH > 1)) cssH = 720;
+    let cssW = rect.width || canvas.clientWidth || ARENA;
+    let cssH = rect.height || canvas.clientHeight || cssW || ARENA;
+    if (!(cssW > 1)) cssW = ARENA;
+    if (!(cssH > 1)) cssH = ARENA;
     const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
     const bw = Math.max(1, Math.round(cssW * dpr));
     const bh = Math.max(1, Math.round(cssH * dpr));
@@ -857,7 +858,8 @@ export class ArenaRenderer {
   }
 
   _drawFloor(ctx, now) {
-    const g = ctx.createRadialGradient(360, 300, 30, 360, 360, 540);
+    const HALF = ARENA / 2;
+    const g = ctx.createRadialGradient(HALF, HALF * 0.8333, 30, HALF, HALF, ARENA * 0.75);
     g.addColorStop(0, '#101c39');
     g.addColorStop(0.5, '#081022');
     g.addColorStop(1, '#03050d');
@@ -878,21 +880,21 @@ export class ArenaRenderer {
 
     ctx.strokeStyle = 'rgba(124,92,255,0.10)';
     ctx.beginPath();
-    ctx.moveTo(360.5, 0);
-    ctx.lineTo(360.5, ARENA);
-    ctx.moveTo(0, 360.5);
-    ctx.lineTo(ARENA, 360.5);
+    ctx.moveTo(HALF + 0.5, 0);
+    ctx.lineTo(HALF + 0.5, ARENA);
+    ctx.moveTo(0, HALF + 0.5);
+    ctx.lineTo(ARENA, HALF + 0.5);
     ctx.stroke();
 
     const pulse = 0.5 + 0.5 * Math.sin(now / 900);
     ctx.strokeStyle = `rgba(99,216,255,${0.08 + pulse * 0.05})`;
     ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.arc(360, 360, 72, 0, TAU);
+    ctx.arc(HALF, HALF, 96, 0, TAU);
     ctx.stroke();
     ctx.strokeStyle = 'rgba(99,216,255,0.04)';
     ctx.beginPath();
-    ctx.arc(360, 360, 124, 0, TAU);
+    ctx.arc(HALF, HALF, 165, 0, TAU);
     ctx.stroke();
 
     ctx.strokeStyle = 'rgba(255,179,71,0.18)';
@@ -906,7 +908,7 @@ export class ArenaRenderer {
     }
     ctx.stroke();
 
-    const vg = ctx.createRadialGradient(360, 360, 200, 360, 360, 560);
+    const vg = ctx.createRadialGradient(HALF, HALF, 267, HALF, HALF, 747);
     vg.addColorStop(0, 'rgba(0,0,0,0)');
     vg.addColorStop(1, 'rgba(0,0,0,0.45)');
     ctx.fillStyle = vg;
@@ -1584,6 +1586,9 @@ export class ArenaRenderer {
   }
 
   _drawIdle(ctx, now) {
+    // 旧 UI 以 720 为基准设计：用缩放映射到 960 逻辑场地。
+    ctx.save();
+    ctx.scale(ARENA / 720, ARENA / 720);
     const g = ctx.createRadialGradient(360, 320, 30, 360, 360, 540);
     g.addColorStop(0, '#111d3e');
     g.addColorStop(0.5, '#070c1d');
@@ -1684,13 +1689,13 @@ export class ArenaRenderer {
     }
     ctx.restore();
 
-    this._drawFrame(ctx, now);
-
     const vg = ctx.createRadialGradient(360, 360, 220, 360, 360, 560);
     vg.addColorStop(0, 'rgba(0,0,0,0)');
     vg.addColorStop(1, 'rgba(0,0,0,0.5)');
     ctx.fillStyle = vg;
     ctx.fillRect(0, 0, ARENA, ARENA);
+    ctx.restore();
+    this._drawFrame(ctx, now);
   }
 }
 

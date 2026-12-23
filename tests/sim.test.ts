@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { Simulation, fnv1a32 } from "../src/sim/index.ts";
-import { RULES, ROUND_TICKS, TICK_MS, SILENCE_TICKS } from "../src/rules.ts";
+import { RULES, ROUND_TICKS, TICK_MS } from "../src/rules.ts";
 import type { PlayerInfo, SimEvent, SimSnapshot, Wall, WallType } from "../src/types.ts";
 
 const DT = 1 / RULES.tickHz;
@@ -39,6 +39,7 @@ interface TankInternals {
   forfeited: boolean;
   kills: number;
   damage: number;
+  damageTaken: number;
   deathTick: number | null;
   throttle: number;
   turn: number;
@@ -170,7 +171,7 @@ function expectedSpawnForSeat(seed: number, n: number, seat: number): { k: numbe
   };
 }
 
-function bfsReachableFromCenter(sim: Simulation): Set<number> {
+function bfsReachableFromFirstSpawn(sim: Simulation): Set<number> {
   const cols = RULES.arena.cols;
   const rows = RULES.arena.rows;
   const blocked = new Array<boolean>(cols * rows).fill(false);
@@ -179,9 +180,10 @@ function bfsReachableFromCenter(sim: Simulation): Set<number> {
     const r = Math.round(w.y / RULES.arena.tile);
     blocked[r * cols + c] = true;
   }
-  const centerC = Math.floor(RULES.arena.width / 2 / RULES.arena.tile);
-  const centerR = Math.floor(RULES.arena.height / 2 / RULES.arena.tile);
-  const start = centerR * cols + centerC;
+  const sp = sim.spawnOf(0);
+  const startC = Math.floor(sp.x / RULES.arena.tile);
+  const startR = Math.floor(sp.y / RULES.arena.tile);
+  const start = startR * cols + startC;
   const visited = new Set<number>();
   if (blocked[start]) return visited;
   const queue = [start];
@@ -267,7 +269,7 @@ test("spawn geometry for N=2,3,4,7,12: radius, spacing, facing, clearance, conne
     }
 
     // all spawns connected to center region
-    const reachable = bfsReachableFromCenter(sim);
+    const reachable = bfsReachableFromFirstSpawn(sim);
     for (const sp of spawns) {
       const c = Math.floor(sp.x / RULES.arena.tile);
       const r = Math.floor(sp.y / RULES.arena.tile);
@@ -290,16 +292,19 @@ test("spawnOf is deterministic and returns a defensive copy", () => {
   assert.throws(() => a.spawnOf(99));
 });
 
-test("map generation: 90-degree orbits, 5-7 orbits, brick/steel typing, wall rect shape", () => {
+test("map generation: 16x16, sparse 8-11 90-degree orbits, all steel/indestructible, wall rect shape", () => {
   const seed = 4242;
   const n = 2;
   const sim = new Simulation({ seed, players: makePlayers(n) });
   const tile = RULES.arena.tile;
   const cols = RULES.arena.cols;
+  const rows = RULES.arena.rows;
   const walls = sim.walls;
 
-  assert.ok(walls.length <= 28, `walls count ${walls.length} <= 28`);
-  assert.ok(walls.length > 0);
+  assert.equal(cols, 16);
+  assert.equal(rows, 16);
+  assert.ok(walls.length >= 8 * 4 && walls.length <= 11 * 4, `walls count ${walls.length} in [32,44]`);
+  assert.equal(walls.length % 4, 0);
 
   const cellToWall = new Map<number, Wall>();
   for (const w of walls) {
@@ -307,66 +312,82 @@ test("map generation: 90-degree orbits, 5-7 orbits, brick/steel typing, wall rec
     assert.equal(w.h, tile);
     assert.equal(w.x % tile, 0);
     assert.equal(w.y % tile, 0);
-    assert.ok(w.type === "brick" || w.type === "steel");
-    if (w.type === "brick") assert.equal(w.hp, RULES.wall.brickHp);
+    assert.equal(w.type, "steel", "all walls are indestructible steel walls");
+    assert.equal(w.hp, -1);
     const c = w.x / tile;
     const r = w.y / tile;
     cellToWall.set(r * cols + c, w);
   }
 
-  const spawns = [0, 1].map((seat) => sim.spawnOf(seat));
-  const isFarFromSpawns = (c: number, r: number): boolean => {
-    const x0 = c * tile;
-    const y0 = r * tile;
-    for (const sp of spawns) {
-      if (pointRectDistance(sp.x, sp.y, x0, y0, x0 + tile, y0 + tile) < RULES.spawn.clearRadiusPx) return false;
-    }
-    return true;
-  };
-
-  const orbitKeyOf = (cell: number): number => {
-    const cells: number[] = [];
+  // Orbit closure: complete 90-degree orbits present, no post-hoc clearing breaking symmetry.
+  const orbitKeys = new Set<number>();
+  for (const [cell] of cellToWall) {
+    const members: number[] = [];
     let cur = cell;
     for (let i = 0; i < 4; i++) {
-      cells.push(cur);
+      members.push(cur);
       const c = cur % cols;
       const r = Math.floor(cur / cols);
       cur = c * cols + (cols - 1 - r);
+      assert.ok(cellToWall.has(cur), `orbit member ${cur} must exist`);
     }
-    return Math.min(...cells);
-  };
+    orbitKeys.add(Math.min(...members));
+  }
+  assert.ok(orbitKeys.size >= 8 && orbitKeys.size <= 11, `orbit count ${orbitKeys.size} in [8,11]`);
 
-  const orbitTypes = new Map<number, WallType>();
-  for (const [cell, w] of cellToWall) {
-    const key = orbitKeyOf(cell);
-    const prev = orbitTypes.get(key);
-    if (prev) assert.equal(prev, w.type, "orbit must be one wall type");
-    else orbitTypes.set(key, w.type);
+  // Center 2x2 cover block always present (blocks all opposite spawn pairs / forward rays).
+  const centerOrbit = [7 * cols + 7, 7 * cols + 8, 8 * cols + 7, 8 * cols + 8];
+  for (const cell of centerOrbit) assert.ok(cellToWall.has(cell), `center cover cell ${cell} must be a wall`);
 
-    // Orbit closure: rotate 90deg and require the wall to exist if the cell is far from spawns.
-    const c = cell % cols;
-    const r = Math.floor(cell / cols);
-    let nc = cols - 1 - r;
-    let nr = c;
-    for (let i = 0; i < 3; i++) {
-      const ncell = nr * cols + nc;
-      if (isFarFromSpawns(nc, nr)) {
-        const mate = cellToWall.get(ncell);
-        assert.ok(mate, "orbit mate must exist when not cleared by spawns");
-        assert.equal(mate.type, w.type);
-      }
-      const tc = nc;
-      const tr = nr;
-      nc = cols - 1 - tr;
-      nr = tc;
+  // Spawn clearance: no wall within clearRadiusPx of any spawn.
+  for (const sp of [0, 1].map((seat) => sim.spawnOf(seat))) {
+    for (const w of walls) {
+      const d = pointRectDistance(sp.x, sp.y, w.x, w.y, w.x + w.w, w.y + w.h);
+      assert.ok(d >= RULES.spawn.clearRadiusPx - 1e-6, "spawn clearance");
     }
   }
+});
 
-  assert.ok(orbitTypes.size >= 5 && orbitTypes.size <= 7, `orbit count ${orbitTypes.size}`);
-  const brickOrbits = [...orbitTypes.values()].filter((t) => t === "brick").length;
-  const steelOrbits = [...orbitTypes.values()].filter((t) => t === "steel").length;
-  assert.ok(brickOrbits > steelOrbits, "brick majority ~60/40");
-  assert.equal(brickOrbits, Math.round(orbitTypes.size * 0.6));
+function segHitsCover(ax: number, ay: number, bx: number, by: number, walls: Wall[]): boolean {
+  const INSET = 8;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len = Math.hypot(dx, dy);
+  if (len <= 1e-9) return false;
+  const steps = Math.ceil(len);
+  for (let i = 0; i <= steps; i++) {
+    const px = ax + (dx * i) / steps;
+    const py = ay + (dy * i) / steps;
+    for (const w of walls) {
+      if (px >= w.x + INSET && px <= w.x + w.w - INSET && py >= w.y + INSET && py <= w.y + w.h - INSET) return true;
+    }
+  }
+  return false;
+}
+
+test("spawn fairness: forward rays and opposite (>=165deg) spawn pairs blocked by cover", () => {
+  for (const n of [2, 3, 4, 5, 7, 12]) {
+    const sim = new Simulation({ seed: 9000 + n, players: makePlayers(n) });
+    const cx = RULES.arena.width / 2;
+    const cy = RULES.arena.height / 2;
+    const spawns = Array.from({ length: n }, (_, seat) => sim.spawnOf(seat));
+    for (const sp of spawns) {
+      assert.ok(segHitsCover(sp.x, sp.y, cx, cy, sim.walls), `N=${n} forward ray to center must be blocked`);
+    }
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const a = spawns[i]!;
+        const b = spawns[j]!;
+        const aa = Math.atan2(a.y - cy, a.x - cx);
+        const ab = Math.atan2(b.y - cy, b.x - cx);
+        let diff = Math.abs(aa - ab) % (Math.PI * 2);
+        if (diff > Math.PI) diff = Math.PI * 2 - diff;
+        if (diff >= (165 * Math.PI) / 180) {
+          assert.ok(segHitsCover(a.x, a.y, b.x, b.y, sim.walls), `N=${n} pair ${i}-${j} opposite faces must be blocked`);
+        }
+      }
+    }
+  }
 });
 
 // --- 2. determinism ---------------------------------------------------------
@@ -450,7 +471,7 @@ test("steering: hull turn 180deg/s, turret slew 360deg/s shortest path, clamping
   assert.equal(t0.throttle, 1);
   assert.equal(t0.turn, 1);
   assert.ok(angleDiff(t0.turretTargetDeg, 330) < 1e-9);
-  assert.equal(t0.ttlTicks, 150); // 5000ms clamp
+  assert.equal(t0.ttlTicks, Math.round(RULES.command.ttlMsMax * RULES.tickHz / 1000)); // max clamp
 
   // Use throttle 0 / turn 1 to test hull rotation 6 deg/tick = 180 deg/s
   placeTank(sim, 0, 360, 360, 0, 0);
@@ -576,66 +597,51 @@ test("applyCommand validation: illegal commands rejected and do not reset silenc
   assert.equal(t0.lastValidCommandTick, 7);
   assert.equal(t0.cmdTick, 7);
 
-  // ttlMs default 1500 => 45 ticks; high clamp 5000 => 150 ticks
+  // ttlMs default => default ticks; high clamp => max ticks
   sim.applyCommand(0, { throttle: 0, turn: 0, turret: 360, fire: false });
-  assert.equal(t0.ttlTicks, 45);
+  assert.equal(t0.ttlTicks, Math.round(RULES.command.ttlMsDefault * RULES.tickHz / 1000));
   assert.ok(angleDiff(t0.turretTargetDeg, 0) < 1e-9); // 360 mod 360
   sim.applyCommand(0, { throttle: 0, turn: 0, turret: -10, fire: false, ttlMs: 9000 });
-  assert.equal(t0.ttlTicks, 150);
+  assert.equal(t0.ttlTicks, Math.round(RULES.command.ttlMsMax * RULES.tickHz / 1000));
   assert.ok(angleDiff(t0.turretTargetDeg, 350) < 1e-9);
 });
 
-test("silence forfeit happens at tick 450 and invalid commands do not extend it", () => {
+test("silence is NOT auto-forfeited (slow thinking allowed); invalid commands do not refresh lastValidCommandTick", () => {
   const sim = new Simulation({ seed: 11, players: makePlayers(2) });
   clearWalls(sim);
   placeTank(sim, 0, 360, 360, 0, 0);
   placeTank(sim, 1, 100, 100, 0, 0);
   const t0 = tankOf(sim, 0);
 
-  // advance to tick 10, then keep seat 1 alive with a valid command
-  for (let t = 0; t < 10; t++) {
-    const res = sim.step();
-    assert.equal(res.ended, false);
-  }
-  assert.equal(sim.tick, 10);
-  assert.equal(
-    sim.applyCommand(1, { throttle: 0, turn: 0, turret: 0, fire: false, ttlMs: 5000 }).accepted,
-    true,
-  );
-
-  // ticks 10..449: seat0 only sends invalid commands, seat1 remains valid until its own silence
-  for (let t = 10; t < SILENCE_TICKS; t++) {
+  for (let t = 0; t < 700; t++) {
     if (t % 50 === 0) {
       const r = sim.applyCommand(0, { throttle: 0, turn: 0, fire: false });
-      assert.equal(r.accepted, false);
+      assert.equal(r.accepted, false); // invalid, must not refresh lastValidCommandTick
+    }
+    if (t % 100 === 0) {
+      assert.equal(sim.applyCommand(1, { throttle: 0, turn: 0, turret: 0, fire: false, ttlMs: 5000 }).accepted, true);
     }
     const res = sim.step();
-    assert.equal(res.ended, false, `should not end before tick 450 (tick ${t})`);
+    assert.equal(res.ended, false, `match should not end by silence at tick ${t}`);
     assert.equal(res.events.some((e) => e.type === "forfeit"), false);
   }
-  assert.equal(sim.tick, SILENCE_TICKS);
+  assert.equal(sim.tick, 700);
   assert.equal(t0.forfeited, false);
-
-  // invalid at tick 450 must not reset the timer
-  assert.equal(sim.applyCommand(0, { throttle: 0, turn: 0, turret: 0, fire: "no" }).accepted, false);
+  assert.equal(t0.alive, true);
   assert.equal(t0.lastValidCommandTick, 0);
-  const finalRes = sim.step();
-  assert.equal(finalRes.ended, true);
-  assert.equal(finalRes.reason, "forfeit");
-  const forfeits = finalRes.events.filter((e) => e.type === "forfeit");
-  assert.deepEqual(forfeits, [{ tick: SILENCE_TICKS, type: "forfeit", seat: 0, reason: "silence" }]);
-  assert.equal(t0.forfeited, true);
-  assert.equal(t0.alive, false);
-  assert.equal(t0.deathTick, SILENCE_TICKS);
+  const snap = sim.snapshot();
+  assert.ok(snap.tanks[0]!.sinceLastCommandMs > 20000, "sinceLastCommandMs keeps growing, no forfeit");
 });
 
 // --- 4. firing --------------------------------------------------------------
 
-test("firing: 600ms cooldown (18 ticks), constant bullet speed 420 / 14px per tick, self-hit ignored pre-bounce", () => {
+test("firing: fire cooldown, constant bullet speed per tick, self-hit ignored pre-bounce", () => {
   const sim = new Simulation({ seed: 12, players: makePlayers(2) });
   clearWalls(sim);
   const t0 = placeTank(sim, 0, 360, 360, 0, 0);
   placeTank(sim, 1, 100, 100, 0, 0);
+  const stepPx = Math.round((RULES.bullet.speed / RULES.tickHz) * 1000) / 1000; // 8px/tick at 240px/s
+  const cdTicks = Math.round((RULES.tank.fireCooldownMs / 1000) * RULES.tickHz); // 45 ticks at 1500ms
 
   const cmd = sim.applyCommand(0, { throttle: 0, turn: 0, turret: 0, fire: true, ttlMs: 5000 });
   assert.equal(cmd.accepted, true);
@@ -644,67 +650,64 @@ test("firing: 600ms cooldown (18 ticks), constant bullet speed 420 / 14px per ti
   assert.equal(res.events.length, 0);
   let snap = sim.snapshot();
   assert.equal(snap.bullets.length, 1);
-  let b = snap.bullets[0];
+  let b = snap.bullets[0]!;
   assert.equal(b.id, 1);
   assert.equal(b.owner, 0);
   assert.ok(Math.abs(Math.hypot(b.vx, b.vy) - RULES.bullet.speed) < 1e-9);
   assert.ok(Math.abs(b.vx - RULES.bullet.speed) < 1e-9);
   assert.ok(Math.abs(b.vy) < 1e-9);
-  assert.ok(Math.abs(b.x - (360 + 14)) < 1e-6);
+  assert.ok(Math.abs(b.x - (360 + stepPx)) < 1e-6);
   assert.ok(Math.abs(b.y - 360) < 1e-9);
   assert.equal(b.bouncesLeft, RULES.bullet.maxBounces);
-  assert.equal(b.distanceLeftPx, RULES.bullet.maxDistancePx - 14);
+  assert.equal(b.distanceLeftPx, RULES.bullet.maxDistancePx - stepPx);
   assert.equal(b.bounced, false);
-  assert.equal(snap.tanks[0].cooldownMs, 600);
+  assert.equal(snap.tanks[0].cooldownMs, RULES.tank.fireCooldownMs);
   assert.equal(snap.tanks[0].hp, 3); // self-hit ignored before first bounce
 
   let prevX = b.x;
-  for (let i = 0; i < 17; i++) {
-    res = sim.step(); // ticks 1..17
+  for (let i = 0; i < cdTicks - 1; i++) {
+    res = sim.step();
     snap = sim.snapshot();
     assert.equal(snap.bullets.length, 1, `only one bullet before cooldown expires (step ${i + 1})`);
-    b = snap.bullets[0];
-    assert.ok(Math.abs(b.x - prevX - 14) < 1e-6, `14px/tick at step ${i + 1}`);
+    b = snap.bullets[0]!;
+    assert.ok(Math.abs(b.x - prevX - stepPx) < 1e-6, `${stepPx}px/tick at step ${i + 1}`);
     assert.ok(Math.abs(Math.hypot(b.vx, b.vy) - RULES.bullet.speed) < 1e-9);
     prevX = b.x;
     assert.equal(snap.tanks[0].hp, 3);
   }
   assert.equal(sim.snapshot().tanks[0].cooldownMs, Math.round(1 * TICK_MS));
 
-  // tick 18: cooldown reaches 0 and a second bullet fires
+  // next tick: cooldown reaches 0 and a second bullet fires
   res = sim.step();
   snap = sim.snapshot();
   assert.equal(snap.bullets.length, 2);
   assert.deepEqual(snap.bullets.map((bb) => bb.id), [1, 2]);
-  assert.equal(snap.tanks[0].cooldownMs, 600);
-  assert.ok(Math.abs(snap.bullets[1].x - 374) < 1e-6);
+  assert.equal(snap.tanks[0].cooldownMs, RULES.tank.fireCooldownMs);
+  assert.ok(Math.abs(snap.bullets[1]!.x - (360 + stepPx)) < 1e-6);
   assert.equal(t0.speed, 0);
 });
 
-test("self-hit is ignored before first bounce and allowed after first bounce", () => {
+test("self-hit: fresh bullet ignores owner; after first bounce damages owner (damageTaken, not damage dealt)", () => {
   const sim = new Simulation({ seed: 13, players: makePlayers(2) });
   clearWalls(sim);
   const t0 = placeTank(sim, 0, 360, 360, 0, 0);
   placeTank(sim, 1, 100, 100, 0, 0);
-
-  // Unbounced bullet passes through its owner (injected 30px to the right, moving left)
-  injectBullet(sim, { owner: 0, x: 390, y: 360, vx: -RULES.bullet.speed, vy: 0, bounced: false });
-  for (let i = 0; i < 4; i++) {
+  injectBullet(sim, { owner: 0, x: 380, y: 360, vx: -RULES.bullet.speed, vy: 0, bounced: false });
+  for (let i = 0; i < 6; i++) {
     const res = sim.step();
     assert.equal(res.events.some((e) => e.type === "hit"), false);
   }
   assert.equal(t0.hp, 3);
-  assert.equal(t0.kills, 0);
+  assert.equal(t0.damageTaken, 0);
   assert.equal(t0.damage, 0);
 
-  // Bounced bullet hits its owner
   const sim2 = new Simulation({ seed: 14, players: makePlayers(2) });
   clearWalls(sim2);
   const o0 = placeTank(sim2, 0, 360, 360, 0, 0);
   placeTank(sim2, 1, 100, 100, 0, 0);
   injectBullet(sim2, {
     owner: 0,
-    x: 390,
+    x: 380,
     y: 360,
     vx: -RULES.bullet.speed,
     vy: 0,
@@ -715,12 +718,11 @@ test("self-hit is ignored before first bounce and allowed after first bounce", (
   const res2 = sim2.step();
   assert.deepEqual(res2.events, [{ tick: 0, type: "hit", target: 0, by: 0, hp: 2 }]);
   assert.equal(o0.hp, 2);
-  assert.equal(o0.damage, 1);
+  assert.equal(o0.damageTaken, 1);
+  assert.equal(o0.damage, 0);
   assert.equal(o0.kills, 0);
   assert.equal(sim2.snapshot().bullets.length, 0);
 });
-
-// --- 5. ricochet / walls ----------------------------------------------------
 
 test("ricochet: vertical/horizontal boundary and steel reflection", () => {
   // vertical boundary (right wall)
@@ -728,14 +730,14 @@ test("ricochet: vertical/horizontal boundary and steel reflection", () => {
   clearWalls(sim);
   placeTank(sim, 0, 360, 360, 0, 0);
   placeTank(sim, 1, 100, 620, 0, 0);
-  injectBullet(sim, { owner: 1, x: 710, y: 300, vx: RULES.bullet.speed, vy: 0, bounced: false });
+  injectBullet(sim, { owner: 1, x: 950, y: 300, vx: RULES.bullet.speed, vy: 0, bounced: false });
   sim.step();
   let snap = sim.snapshot(); // bullet belongs to seat1, tank0 is at 360,300? tank0 at 360,360 not hit
   assert.equal(snap.bullets.length, 1);
   let b = snap.bullets[0];
   assert.ok(b.vx < 0, `vertical wall flips vx: ${b.vx}`);
   assert.ok(Math.abs(b.vy) < 1e-9);
-  assert.ok(Math.abs(b.x - 708) < 1e-3, `position after reflection ${b.x}`);
+  assert.ok(Math.abs(b.x - 954) < 1e-3, `position after reflection ${b.x}`);
   assert.ok(b.x <= RULES.arena.width - RULES.bullet.radius + 1e-6);
   assert.equal(b.bounced, true);
   assert.equal(b.bouncesLeft, RULES.bullet.maxBounces - 1);
@@ -751,7 +753,7 @@ test("ricochet: vertical/horizontal boundary and steel reflection", () => {
   b = snap.bullets[0];
   assert.ok(b.vy > 0, `horizontal wall flips vy: ${b.vy}`);
   assert.ok(Math.abs(b.vx) < 1e-9);
-  assert.ok(Math.abs(b.y - 12) < 1e-3, `position after horizontal reflection ${b.y}`);
+  assert.ok(Math.abs(b.y - 6) < 1e-3, `position after horizontal reflection ${b.y}`);
 
   // vertical steel wall face
   const sim3 = new Simulation({ seed: 22, players: makePlayers(2) });
@@ -832,43 +834,42 @@ test("max flight distance 1200px removes bullet", () => {
   placeTank(sim, 1, 100, 700, 0, 0);
   injectBullet(sim, { owner: 0, x: 200, y: 360, vx: RULES.bullet.speed, vy: 0, bounced: false });
 
-  // 1200 / 14 = 85.714 ticks => alive after 85 ticks, removed on tick 86
-  for (let i = 0; i < 85; i++) {
+  const stepPx = RULES.bullet.speed / RULES.tickHz;
+  const ticksToMax = Math.ceil(RULES.bullet.maxDistancePx / stepPx);
+  for (let i = 0; i < ticksToMax - 1; i++) {
     sim.step();
     const snap = sim.snapshot();
     assert.equal(snap.bullets.length, 1, `alive after ${i + 1} ticks`);
     assert.ok(snap.bullets[0].distanceLeftPx >= 1);
   }
-  assert.equal(sim.snapshot().bullets[0].distanceLeftPx, 10);
-  sim.step(); // 86th tick
+  assert.ok(sim.snapshot().bullets[0].distanceLeftPx <= stepPx + 1e-6);
+  sim.step(); // reaches max distance
   assert.equal(sim.snapshot().bullets.length, 0);
 });
 
-test("brick walls: hp decrement, bullet gone, hp 0 destruction + wall_break + wallsVersion", () => {
+test("walls are indestructible and reflect bullets specularly (no wall_break, no hp loss)", () => {
   const sim = new Simulation({ seed: 27, players: makePlayers(2) });
   clearWalls(sim);
   placeTank(sim, 0, 360, 360, 0, 0);
   placeTank(sim, 1, 100, 100, 0, 0);
-  const wall: Wall = { x: 300, y: 300, w: 60, h: 60, type: "brick", hp: RULES.wall.brickHp };
+  const wall: Wall = { x: 300, y: 300, w: 60, h: 60, type: "steel", hp: -1 };
   sim.walls.push(wall);
 
-  // First hit: hp 2 -> 1, bullet disappears, no wall_break
+  // Bullet moving right into the wall's left face: must reflect back left, wall unchanged, no events.
   injectBullet(sim, { owner: 1, x: 290, y: 330, vx: RULES.bullet.speed, vy: 0, bounced: false });
-  let res = sim.step();
-  assert.equal(res.events.length, 0);
-  assert.equal(wall.hp, 1);
-  assert.equal(sim.snapshot().bullets.length, 0);
+  const res = sim.step();
+  assert.equal(res.events.length, 0, "no wall_break/hit events on wall reflection");
+  assert.equal(wall.hp, -1);
+  assert.equal(sim.walls.length, 1);
   assert.equal(sim.wallsVersion, 0);
-  assert.equal(sim.walls.includes(wall), true);
-
-  // Second hit: hp 0, wall removed, wallsVersion++, wall_break event with cell top-left px
-  injectBullet(sim, { owner: 1, x: 290, y: 330, vx: RULES.bullet.speed, vy: 0, bounced: false });
-  res = sim.step();
-  assert.deepEqual(res.events, [{ tick: 1, type: "wall_break", x: 300, y: 300 }]);
-  assert.equal(sim.wallsVersion, 1);
-  assert.equal(sim.walls.includes(wall), false);
-  assert.equal(sim.snapshot({ includeWalls: true }).walls?.length, 0);
-  assert.equal(sim.snapshot().bullets.length, 0);
+  const snap = sim.snapshot();
+  assert.equal(snap.bullets.length, 1);
+  const b = snap.bullets[0]!;
+  assert.ok(b.vx < 0, `wall flips vx: ${b.vx}`);
+  assert.ok(Math.abs(b.vy) < 1e-9);
+  assert.equal(b.bounced, true);
+  assert.equal(b.bouncesLeft, RULES.bullet.maxBounces - 1);
+  assert.ok(b.distanceLeftPx < RULES.bullet.maxDistancePx, "bounce path counts toward total travel distance");
 });
 
 test("tank-wall sliding: tank does not pass through or overlap walls", () => {
@@ -952,7 +953,7 @@ test("3 hits kill, hit/destroyed events, kill/damage attribution, last_alive", (
   assert.equal(rank[1].deathTick, hits[2].tick);
 });
 
-test("self-kill gives damage but no kill; destroyed by self seat", () => {
+test("bounced self-bullet can kill the owner at 1 HP (no kill credit, damageTaken increments)", () => {
   const sim = new Simulation({ seed: 31, players: makePlayers(2) });
   clearWalls(sim);
   const t0 = placeTank(sim, 0, 360, 360, 0, 0);
@@ -960,12 +961,13 @@ test("self-kill gives damage but no kill; destroyed by self seat", () => {
   t0.hp = 1;
   injectBullet(sim, {
     owner: 0,
-    x: 390,
+    x: 380,
     y: 360,
     vx: -RULES.bullet.speed,
     vy: 0,
     bounced: true,
     bounceCount: 1,
+    traveled: 100,
   });
   const res = sim.step();
   assert.equal(res.ended, true);
@@ -976,10 +978,12 @@ test("self-kill gives damage but no kill; destroyed by self seat", () => {
   ]);
   assert.equal(t0.alive, false);
   assert.equal(t0.kills, 0);
-  assert.equal(t0.damage, 1);
+  assert.equal(t0.damage, 0);
+  assert.equal(t0.damageTaken, 1);
   const rank = sim.ranking("last_alive");
   assert.equal(rank[0].seat, 1);
   assert.equal(rank[1].seat, 0);
+  assert.equal(rank[1].damageTaken, 1);
 });
 
 test("tank-tank separation pushes overlapping tanks apart deterministically", () => {
@@ -1167,40 +1171,23 @@ test("forfeit standings: unique non-forfeited forced first, others by death/forf
 });
 
 test("forfeitSeat can mark dead tanks and sequential forfeits of all players end canceled", () => {
-  // dead tank silence forfeit keeps its original deathTick and yields a forfeit event
+  // dead tank explicit forfeit keeps its original deathTick and yields a forfeit event
   const sim = new Simulation({ seed: 444, players: makePlayers(3) });
   clearWalls(sim);
   placeTank(sim, 0, 360, 360, 0, 0);
   placeTank(sim, 1, 100, 100, 0, 0);
   const dead = placeTank(sim, 2, 500, 360, 180, 180);
   dead.hp = 1;
-  injectBullet(sim, { owner: 0, x: 470, y: 360, vx: RULES.bullet.speed, vy: 0, bounced: false });
+  injectBullet(sim, { owner: 0, x: 488, y: 360, vx: RULES.bullet.speed, vy: 0, bounced: false });
   let res = sim.step();
   assert.equal(res.ended, false);
   assert.equal(dead.alive, false);
   assert.equal(dead.deathTick, 0);
 
-  for (let t = 1; t <= SILENCE_TICKS; t++) {
-    if (t % 100 === 0) {
-      for (const seat of [0, 1]) {
-        assert.equal(
-          sim.applyCommand(seat, { throttle: 0, turn: 0, turret: 0, fire: false, ttlMs: 5000 }).accepted,
-          true,
-        );
-      }
-    }
-    res = sim.step();
-  }
-  // step executed tick 450 at t = 450 (loop started at tick 1)
-  assert.equal(sim.tick, SILENCE_TICKS + 1);
+  const ev = sim.forfeitSeat(2, "disconnect");
+  assert.deepEqual(ev, { tick: 1, type: "forfeit", seat: 2, reason: "disconnect" });
   assert.equal(dead.forfeited, true);
   assert.equal(dead.deathTick, 0); // preserved
-  const deadForfeits = res.events.filter((e) => e.type === "forfeit");
-  assert.equal(deadForfeits.length, 1);
-  if (deadForfeits[0].type === "forfeit") {
-    assert.equal(deadForfeits[0].seat, 2);
-    assert.equal(deadForfeits[0].reason, "silence");
-  }
   assert.equal(sim.getEnd().ended, false);
 
   // sequential forfeitSeat calls: active 1 -> forfeit, then active 0 -> canceled
@@ -1232,7 +1219,7 @@ test("end conditions: last_alive, canceled when all forfeit, timeout at 2700 tic
     placeTank(sim, 0, 360, 360, 0, 0);
     const t1 = placeTank(sim, 1, 500, 360, 180, 180);
     t1.hp = 1;
-    injectBullet(sim, { owner: 0, x: 470, y: 360, vx: RULES.bullet.speed, vy: 0, bounced: false });
+    injectBullet(sim, { owner: 0, x: 488, y: 360, vx: RULES.bullet.speed, vy: 0, bounced: false });
     const res = sim.step();
     assert.equal(res.ended, true);
     assert.equal(res.reason, "last_alive");
@@ -1247,31 +1234,20 @@ test("end conditions: last_alive, canceled when all forfeit, timeout at 2700 tic
     assert.equal(rank[1].seat, 1);
   }
 
-  // canceled when all remaining players forfeit simultaneously (silence at tick 450)
+  // canceled when all players forfeit (explicit disconnect/leave; silence no longer forfeits)
   {
     const sim = new Simulation({ seed: 41, players: makePlayers(2) });
     clearWalls(sim);
     placeTank(sim, 0, 360, 360, 0, 0);
     placeTank(sim, 1, 100, 100, 0, 0);
-    for (let t = 0; t < SILENCE_TICKS; t++) {
-      const res = sim.step();
-      assert.equal(res.ended, false);
-    }
-    assert.equal(sim.tick, SILENCE_TICKS);
-    const res = sim.step(); // executes tick 450
-    assert.equal(res.ended, true);
-    assert.equal(res.reason, "canceled");
-    const forfeits = res.events.filter((e) => e.type === "forfeit");
-    assert.equal(forfeits.length, 2);
-    for (const f of forfeits) {
-      assert.equal(f.tick, SILENCE_TICKS);
-      if (f.type === "forfeit") assert.equal(f.reason, "silence");
-    }
+    sim.forfeitSeat(0, "disconnect");
+    assert.deepEqual(sim.getEnd(), { ended: true, reason: "forfeit" });
+    sim.forfeitSeat(1, "disconnect");
     assert.deepEqual(sim.getEnd(), { ended: true, reason: "canceled" });
     assert.deepEqual(sim.ranking("canceled"), []);
     const after = sim.step();
     assert.deepEqual(after, { events: [], ended: true, reason: "canceled" });
-    assert.equal(sim.tick, SILENCE_TICKS + 1);
+    assert.equal(sim.tick, 0);
   }
 
   // timeout at 2700 ticks
@@ -1354,16 +1330,17 @@ test("snapshot: includeWalls flag, defensive copies, remainingMs, sorted outputs
   assert.equal(s1.tick, 1);
   assert.equal(s1.remainingMs, Math.max(0, Math.round(RULES.roundMs - 1 * TICK_MS)));
 
-  // wallsVersion reflected
+  // 物理反弹角规则已由边界/钢墙镜面反射覆盖；墙不可破坏：
   const sim2 = new Simulation({ seed, players: makePlayers(2) });
   clearWalls(sim2);
   placeTank(sim2, 0, 360, 360, 0, 0);
   placeTank(sim2, 1, 100, 100, 0, 0);
-  sim2.walls.push({ x: 300, y: 300, w: 60, h: 60, type: "brick", hp: 1 });
+  sim2.walls.push({ x: 300, y: 300, w: 60, h: 60, type: "steel", hp: -1 });
   sim2.wallsVersion = 0;
   injectBullet(sim2, { owner: 1, x: 290, y: 330, vx: RULES.bullet.speed, vy: 0, bounced: false });
   sim2.step();
-  assert.equal(sim2.wallsVersion, 1);
-  assert.equal(sim2.snapshot().wallsVersion, 1);
-  assert.deepEqual(sim2.snapshot({ includeWalls: true }).walls, []);
+  assert.equal(sim2.wallsVersion, 0);
+  assert.equal(sim2.snapshot().wallsVersion, 0);
+  assert.equal(sim2.walls.length, 1);
+  assert.ok(sim2.snapshot().bullets[0]!.vx < 0);
 });

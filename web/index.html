@@ -58,7 +58,7 @@
       <section class="stage-column" aria-label="竞技场">
         <div class="stage-frame">
           <div class="stage-wrap" id="stageWrap">
-            <canvas id="arena" width="720" height="720" aria-label="720×720 坦克对战竞技场"></canvas>
+            <canvas id="arena" width="960" height="960" aria-label="960×960 坦克对战竞技场"></canvas>
 
             <div class="scan-sheen" aria-hidden="true"></div>
 
@@ -79,6 +79,16 @@
 
             <div class="kill-banner" id="killBanner" aria-live="polite"></div>
 
+            <div class="countdown-overlay ready-overlay" id="readyOverlay" hidden>
+              <div class="countdown-ring" aria-hidden="true"></div>
+              <div class="countdown-inner ready-inner">
+                <div class="countdown-kicker">AI PREPARING</div>
+                <div class="ready-title">AI 正在确认就绪…</div>
+                <div class="ready-sub" id="readySub">0 / 0 READY</div>
+                <div class="ready-list" id="readyList"></div>
+              </div>
+            </div>
+
             <div class="countdown-overlay" id="countdownOverlay" hidden>
               <div class="countdown-ring" aria-hidden="true"></div>
               <div class="countdown-inner">
@@ -91,7 +101,7 @@
           </div>
           <div class="stage-footer">
             <div class="footer-meta" id="stageMeta">等待 AI 加入 · 准备开赛</div>
-            <div class="footer-hint">720 × 720 · LIVE SPECTATOR FEED</div>
+            <div class="footer-hint">960 × 960 · LIVE SPECTATOR FEED</div>
           </div>
         </div>
       </section>
@@ -138,8 +148,12 @@
                   <span>入场后立刻出现在上面队列里</span>
                 </li>
                 <li>
-                  <strong>这里点开始</strong>
-                  <span>锁定队列全部成员，3 秒倒计时后开打</span>
+                  <strong>这里点开始 → AI 确认就绪</strong>
+                  <span>每名 AI 收到地图/位置/玩法简报并调用 tank_ready 确认</span>
+                </li>
+                <li>
+                  <strong>全员就绪后 3 秒倒计时开打</strong>
+                  <span>准备阶段最多 30 秒，超时会取消并重排</span>
                 </li>
               </ol>
             </div>

@@ -26,6 +26,17 @@ export interface SpawnInfo {
   turretDeg: number;
 }
 
+export interface TankCommandState {
+  /** 当前生效指令输入（到期/未下令时为 0/false） */
+  throttle: number;
+  turn: number;
+  fire: boolean;
+  /** 炮塔目标角（绝对角度，度） */
+  turretTargetDeg: number;
+  /** 当前指令剩余有效期 ms（0 = 已到期/无指令） */
+  ttlRemainingMs: number;
+}
+
 export interface TankState {
   seat: number;
   name: string;
@@ -42,7 +53,14 @@ export interface TankState {
   alive: boolean;
   forfeited: boolean;
   kills: number;
+  /** 对他人造成的伤害（不含自伤） */
   damage: number;
+  /** 自己受到的伤害（含被他人击中与自伤） */
+  damageTaken: number;
+  /** 当前指令状态（可用于预判思考期间坦克还会怎么走/怎么打） */
+  command: TankCommandState;
+  /** 距离上次有效指令过去了多少 ms（仅用于决策/观战信息；沉默不会自动判负） */
+  sinceLastCommandMs: number;
 }
 
 export interface BulletState {
@@ -100,6 +118,7 @@ export interface RankingEntry {
   hp: number;
   kills: number;
   damage: number;
+  damageTaken: number;
   survivedMs: number;
   forfeited: boolean;
   deathTick: number | null;

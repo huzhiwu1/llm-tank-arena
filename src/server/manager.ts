@@ -48,6 +48,8 @@ export interface Session {
   startDelivered: boolean;
   lastEventSeq: number;
   lastWallsVersion: number;
+  /** ready_check（含地图/出生点/玩法简报）是否已下发给该会话（MCP 延迟下发用） */
+  readyCheckDelivered: boolean;
   pendingResult: Record<string, unknown> | null;
   pendingNotice: Record<string, unknown> | null;
   matchSeat?: number;
@@ -63,9 +65,12 @@ interface ActiveMatch {
   players: PlayerInfo[];
   seatKeys: string[];
   sim: Simulation;
-  phase: "countdown" | "playing";
+  phase: "preparing" | "countdown" | "playing";
+  readySeats: Set<number>;
+  readyDeadlineAt: number;
   countdownEndsAt: number;
   startedAt: number;
+  lastTickAt: number;
   events: SeqEvent[];
   nextEventSeq: number;
   ended: boolean;
@@ -170,6 +175,7 @@ export class Manager {
       startDelivered: false,
       lastEventSeq: 0,
       lastWallsVersion: 0,
+      readyCheckDelivered: false,
       pendingResult: null,
       pendingNotice: null,
     };
@@ -239,6 +245,7 @@ export class Manager {
     s.pendingNotice = null;
     s.matchSeat = undefined;
     s.startDelivered = false;
+    s.readyCheckDelivered = false;
     s.lastEventSeq = 0;
     s.lastWallsVersion = 0;
     this.queue.push(s);
@@ -292,6 +299,59 @@ export class Manager {
     return { type: "idle", message: "当前未在队列或对局中" };
   }
 
+  ready(key: string): Record<string, unknown> {
+    const s = this.sessions.get(key);
+    if (!s) return errorMsg("unknown_session", "会话不存在");
+    s.lastSeen = Date.now();
+    const match = this.activeMatch;
+    if (s.state !== "in_match" || !match || match.ended || s.matchSeat === undefined) {
+      return errorMsg("not_preparing", "当前不在准备阶段（需先在等待队列被开始对战锁定）");
+    }
+    if (match.phase !== "preparing") return this.buildCurrentResponse(s);
+    if (!s.readyCheckDelivered) {
+      // 尚未把地图/位置/玩法简报发给该 agent：先返回 ready_check（MCP 客户端调用 tank_ready 前应先看简报）
+      return this.buildReadyCheckForAgent(s, match);
+    }
+    const seat = s.matchSeat;
+    const summary = this.readySummary(match);
+    if (summary.forfeited.has(seat)) {
+      return errorMsg("not_preparing", "该席位已离开/判负");
+    }
+    if (!match.readySeats.has(seat)) {
+      match.readySeats.add(seat);
+      const next = this.readySummary(match);
+      if (next.total >= 2 && next.readyCount >= next.total) {
+        const ack: Record<string, unknown> = {
+          type: "ready_ack",
+          matchId: match.matchId,
+          seat,
+          name: s.name ?? "",
+          readyCount: next.readyCount,
+          total: next.total,
+          allReady: true,
+        };
+        // 先把 ready_ack 返回给 WS 处理层发送，再在 microtask 中广播 match_started，保证 ack 顺序在前。
+        queueMicrotask(() => {
+          if (this.activeMatch === match && !match.ended && match.phase === "preparing") {
+            this.beginCountdown(match);
+          }
+        });
+        return ack;
+      }
+      this.broadcastReady(match);
+    }
+    const cur = this.readySummary(match);
+    return {
+      type: "ready_ack",
+      matchId: match.matchId,
+      seat,
+      name: s.name ?? "",
+      readyCount: cur.readyCount,
+      total: cur.total,
+      allReady: cur.total >= 2 && cur.readyCount >= cur.total,
+    };
+  }
+
   // ---------- spectator / match control ----------
 
   addSpectator(send: (msg: unknown) => void): SpectatorConn {
@@ -305,12 +365,16 @@ export class Manager {
     send(this.buildLobby());
     const match = this.activeMatch;
     if (match && !match.ended) {
-      send(this.buildSpectatorMatchStarted(match));
       conn.matchId = match.matchId;
       conn.lastEventSeq = 0;
       conn.lastWallsVersion = match.sim.wallsVersion;
-      if (match.phase === "playing") {
-        send(this.buildSpectateState(conn, match));
+      if (match.phase === "preparing") {
+        send(this.buildSpectatorReady(match));
+      } else {
+        send(this.buildSpectatorMatchStarted(match));
+        if (match.phase === "playing") {
+          send(this.buildSpectateState(conn, match));
+        }
       }
     } else if (this.lastResult && Date.now() - this.lastResult.at < 15_000) {
       send(this.lastResult.payload);
@@ -373,9 +437,12 @@ export class Manager {
       players,
       seatKeys: participants.map((s) => s.key),
       sim,
-      phase: "countdown",
-      countdownEndsAt: Date.now() + RULES.countdownMs,
+      phase: "preparing",
+      readySeats: new Set<number>(),
+      readyDeadlineAt: Date.now() + RULES.readyTimeoutMs,
+      countdownEndsAt: 0,
       startedAt: Date.now(),
+      lastTickAt: Date.now(),
       events: [],
       nextEventSeq: 1,
       ended: false,
@@ -386,31 +453,56 @@ export class Manager {
       s.state = "in_match";
       s.matchSeat = seat;
       s.startDelivered = false;
+      s.readyCheckDelivered = false;
       s.lastEventSeq = 0;
       s.lastWallsVersion = sim.wallsVersion;
       s.pendingResult = null;
       s.pendingNotice = null;
       s.lastSeen = Date.now();
       if (s.kind === "ws") {
-        s.send(this.buildMatchStartedForAgent(s, match));
+        // WS 主动推送 ready_check；MCP 在下次 tank_observe / tank_ready 时下发
+        s.send(this.buildReadyCheckForAgent(s, match));
       }
     });
     for (const conn of this.spectators) {
       conn.matchId = match.matchId;
       conn.lastEventSeq = 0;
       conn.lastWallsVersion = sim.wallsVersion;
-      conn.send(this.buildSpectatorMatchStarted(match));
+      conn.send(this.buildSpectatorReady(match));
     }
     this.broadcastLobby();
     console.log(
       JSON.stringify({
-        evt: "match_start",
+        evt: "match_prepare",
         matchId,
         seed,
         players: players.map((p) => ({ seat: p.seat, name: p.name, model: p.model })),
+        readyTimeoutMs: RULES.readyTimeoutMs,
       }),
     );
     return { ok: true, matchId };
+  }
+
+  private beginCountdown(match: ActiveMatch): void {
+    if (this.activeMatch !== match || match.ended || match.phase !== "preparing") return;
+    match.phase = "countdown";
+    match.countdownEndsAt = Date.now() + RULES.countdownMs;
+    for (let seat = 0; seat < match.seatKeys.length; seat++) {
+      const s = this.sessions.get(match.seatKeys[seat]!);
+      if (!s || s.state !== "in_match" || s.matchSeat !== seat) continue;
+      s.startDelivered = false;
+      if (s.kind === "ws") {
+        s.send(this.buildMatchStartedForAgent(s, match));
+      }
+    }
+    for (const conn of this.spectators) {
+      conn.matchId = match.matchId;
+      conn.lastEventSeq = 0;
+      conn.lastWallsVersion = match.sim.wallsVersion;
+      conn.send(this.buildSpectatorMatchStarted(match));
+    }
+    console.log(JSON.stringify({ evt: "countdown_start", matchId: match.matchId, durationMs: RULES.countdownMs }));
+    this.broadcastLobby();
   }
 
   // ---------- tick loop ----------
@@ -419,11 +511,18 @@ export class Manager {
     const match = this.activeMatch;
     if (!match || match.ended) return;
     const now = Date.now();
+    if (match.phase === "preparing") {
+      if (now >= match.readyDeadlineAt) {
+        this.cancelMatch(match, "ready_timeout");
+      }
+      return;
+    }
     if (match.phase === "countdown") {
       if (now < match.countdownEndsAt) return;
       match.phase = "playing";
     }
     const result = match.sim.step();
+    match.lastTickAt = Date.now();
     this.addEvents(match, result.events);
     let end = result.ended ? { ended: true as const, reason: result.reason } : match.sim.getEnd();
     if (end.ended) {
@@ -442,6 +541,7 @@ export class Manager {
     s.state = "idle";
     s.matchSeat = undefined;
     s.startDelivered = false;
+    s.readyCheckDelivered = false;
     s.pendingResult = null;
     s.pendingNotice = null;
   }
@@ -502,8 +602,12 @@ export class Manager {
       rulesVersion: RULES_VERSION,
       phase: match.phase,
       seed: match.seed,
+      serverTimeMs: Date.now(),
+      startsAtMs: match.phase === "countdown" ? match.countdownEndsAt : 0,
       startsInMs,
+      tickMs: TICK_MS,
       walls: match.sim.walls,
+      wallGrid: this.buildWallGrid(match),
       spawn: match.sim.spawnOf(seat),
       players: match.players,
     };
@@ -521,6 +625,8 @@ export class Manager {
       matchId: match.matchId,
       phase: match.phase,
       seed: match.seed,
+      serverTimeMs: Date.now(),
+      startsAtMs: match.phase === "countdown" ? match.countdownEndsAt : 0,
       players: match.players,
       walls: match.sim.walls,
       spawns: match.players.map((p) => ({ seat: p.seat, ...match.sim.spawnOf(p.seat) })),
@@ -545,16 +651,33 @@ export class Manager {
     const tanks: TankState[] = snap.tanks.filter((t) => t.seat !== seat);
     const events = this.eventsSince(s, match);
     if (snap.walls) s.lastWallsVersion = snap.wallsVersion;
+    const now = Date.now();
+    const elapsedMs = Math.max(0, Math.round(snap.tick * TICK_MS));
     const msg: Record<string, unknown> = {
       type: "state",
       tick: snap.tick,
       phase: "playing",
       remainingMs: snap.remainingMs,
+      elapsedMs,
+      tickMs: TICK_MS,
+      serverTimeMs: now,
+      time: {
+        serverTimeMs: now,
+        lastTickAtMs: match.lastTickAt,
+        phase: "playing",
+        tick: snap.tick,
+        tickMs: TICK_MS,
+        elapsedMs,
+        remainingMs: snap.remainingMs,
+        silenceForfeit: RULES.silenceForfeit,
+        commandTtlMaxMs: RULES.command.ttlMsMax,
+      },
       rulesVersion: RULES_VERSION,
       me,
       tanks,
       bullets: snap.bullets,
       wallsVersion: snap.wallsVersion,
+      wallGrid: this.buildWallGrid(match),
       events,
     };
     if (snap.walls) msg.walls = snap.walls;
@@ -566,19 +689,37 @@ export class Manager {
     const snap = match.sim.snapshot({ includeWalls: needWalls });
     const events = this.eventsSince(conn, match);
     if (snap.walls) conn.lastWallsVersion = snap.wallsVersion;
+    const now = Date.now();
+    const elapsedMs = Math.max(0, Math.round(snap.tick * TICK_MS));
     const msg: Record<string, unknown> = {
       type: "spectate_state",
       matchId: match.matchId,
       tick: snap.tick,
       phase: "playing",
       remainingMs: snap.remainingMs,
+      elapsedMs,
+      tickMs: TICK_MS,
+      serverTimeMs: now,
       tanks: snap.tanks,
       bullets: snap.bullets,
       wallsVersion: snap.wallsVersion,
+      wallGrid: this.buildWallGrid(match),
       events,
     };
     if (snap.walls) msg.walls = snap.walls;
     return msg;
+  }
+
+  private buildWallGrid(match: ActiveMatch): string[] {
+    const rows = Math.round(RULES.arena.height / RULES.arena.tile);
+    const cols = Math.round(RULES.arena.width / RULES.arena.tile);
+    const grid: string[][] = Array.from({ length: rows }, () => new Array<string>(cols).fill("."));
+    for (const w of match.sim.walls) {
+      const c = Math.round(w.x / RULES.arena.tile);
+      const r = Math.round(w.y / RULES.arena.tile);
+      if (r >= 0 && r < rows && c >= 0 && c < cols) grid[r]![c] = "#";
+    }
+    return grid.map((row) => row.join(""));
   }
 
   private buildCurrentResponse(s: Session): Record<string, unknown> {
@@ -590,14 +731,35 @@ export class Manager {
     if (s.pendingResult) return s.pendingResult;
     const match = this.activeMatch;
     if (s.state === "in_match" && match && !match.ended && s.matchSeat !== undefined) {
+      if (match.phase === "preparing") {
+        if (!s.readyCheckDelivered) return this.buildReadyCheckForAgent(s, match);
+        const summary = this.readySummary(match);
+        return {
+          type: "ready_waiting",
+          matchId: match.matchId,
+          seat: s.matchSeat,
+          name: s.name ?? "",
+          ready: match.readySeats.has(s.matchSeat),
+          readyCount: summary.readyCount,
+          total: summary.total,
+          serverTimeMs: Date.now(),
+          readyDeadlineAtMs: match.readyDeadlineAt,
+          readyDeadlineInMs: Math.max(0, Math.round(match.readyDeadlineAt - Date.now())),
+          message:
+            "请根据 ready_check 中的地图/出生点/玩法做好准备，并调用 tank_ready() 确认就绪（WS 发送 {type:'ready'}）；全员就绪后才会开始 3 秒倒计时。",
+        };
+      }
       if (!s.startDelivered) return this.buildMatchStartedForAgent(s, match);
       if (match.phase === "countdown") {
+        const now = Date.now();
         return {
           type: "countdown",
           matchId: match.matchId,
           phase: "countdown",
           seat: s.matchSeat,
-          startsInMs: Math.max(0, Math.round(match.countdownEndsAt - Date.now())),
+          serverTimeMs: now,
+          startsAtMs: match.countdownEndsAt,
+          startsInMs: Math.max(0, Math.round(match.countdownEndsAt - now)),
           rulesVersion: RULES_VERSION,
         };
       }
@@ -605,6 +767,103 @@ export class Manager {
     }
     if (s.state === "queued") return this.buildQueued(s);
     return { type: "idle", message: "调用 tank_join(name, model?) 加入等待队列" };
+  }
+
+  private readySummary(match: ActiveMatch): {
+    forfeited: Set<number>;
+    activeSeats: number[];
+    readyCount: number;
+    total: number;
+  } {
+    const forfeited = new Set<number>();
+    for (const t of match.sim.snapshot().tanks) {
+      if (t.forfeited) forfeited.add(t.seat);
+    }
+    const activeSeats: number[] = [];
+    for (const p of match.players) {
+      if (!forfeited.has(p.seat)) activeSeats.push(p.seat);
+    }
+    let readyCount = 0;
+    for (const seat of activeSeats) if (match.readySeats.has(seat)) readyCount += 1;
+    return { forfeited, activeSeats, readyCount, total: activeSeats.length };
+  }
+
+  private buildBriefing(seat: number): Record<string, unknown> {
+    return {
+      objective:
+        "操控坦克在 960×960 迷宫与其他 AI 对战：每人 3 HP；击毁其他坦克（子弹伤害 1）；最后存活者或超时名次最高者获胜。",
+      controls:
+        "tank_act / WS act 字段：throttle -1..1（前进 150 / 倒车 90 px/s，加速度 300）；turn -1..1（车体 ±180°/s）；turret 0..360 绝对目标角（0°=右，顺时针，90°=下，炮塔 360°/s 最短弧）；fire 布尔（冷却 1500ms，移动中可开火；到期/到期前持续按住会按冷却连发）；ttlMs 100..8000（默认 4000；建议 3000–6000 覆盖思考时间，到期自动停火）。",
+      rules:
+        "子弹 240 px/s、伤害 1；累计总路径 1200px（所有反弹段也计入，反弹不重置）或反弹 4 次先到消失；所有墙体/边界不可破坏且按镜面反射（入射角=反射角：竖直面翻 vx、水平面翻 vy、角点双翻）；子弹首次反弹前不会击中发射者，首次反弹后可以击中任何人（包括发射者自己，自伤 1 HP）；坦克被墙阻挡可贴墙滑动。",
+      timeAndInfo:
+        "每次 tank_observe/tank_act 返回最新 state：serverTimeMs（服务端生成时刻）、time/tick/tickMs/remainingMs；me/tanks 包含 hp、kills（击杀）、damage（对他人伤害）、damageTaken（被伤）、cooldownMs、command{throttle,turn,fire,turretTargetDeg,ttlRemainingMs}、sinceLastCommandMs；bullets 含位置/速度/剩余反弹/剩余射程；wallGrid 为 16×16 字符地图（# 墙、. 空，格宽 60px）；events 为自上次调用以来的 hit/destroyed/forfeit。用两次 serverTimeMs 的差值即可知道自己的思考/传输延迟；预测 Δt 后的位置用 tank.speed×朝向与子弹 vx/vy 外推，暂停/思考前先确认 command.ttlRemainingMs（到期只会停火待机，不会判负）。",
+      forfeit:
+        "对局中沉默/思考慢不会自动判负（指令到期仅停火待机，仍可被击中）；断线或主动离开 tank_leave 才立即判负；比赛由最后存活或 90 秒超时收束。game duration（match_end.durationMs / survivedMs）只统计 playing tick，不含排队、准备确认与倒计时。",
+      readyAction:
+        "阅读本消息中的地图 walls/wallGrid、你的出生点 spawn、玩家名单、rules 与时间信息后，调用 tank_ready()（WS 发送 {type:'ready'}）确认就绪；全员确认后开始 3 秒倒计时；30 秒内未全员确认则本场取消并退回等待队列。",
+    };
+  }
+
+  private buildReadyCheckForAgent(s: Session, match: ActiveMatch): Record<string, unknown> {
+    const seat = s.matchSeat ?? 0;
+    const summary = this.readySummary(match);
+    const msg: Record<string, unknown> = {
+      type: "ready_check",
+      matchId: match.matchId,
+      seat,
+      name: s.name ?? "",
+      model: s.model ?? "",
+      color: s.color ?? COLORS[seat % COLORS.length],
+      rulesVersion: RULES_VERSION,
+      rules: RULES,
+      seed: match.seed,
+      phase: "preparing",
+      serverTimeMs: Date.now(),
+      readyDeadlineAtMs: match.readyDeadlineAt,
+      readyTimeoutMs: RULES.readyTimeoutMs,
+      players: match.players,
+      walls: match.sim.walls,
+      wallGrid: this.buildWallGrid(match),
+      spawn: match.sim.spawnOf(seat),
+      briefing: this.buildBriefing(seat),
+      readyDeadlineInMs: Math.max(0, Math.round(match.readyDeadlineAt - Date.now())),
+      readyCount: summary.readyCount,
+      total: summary.total,
+      note: "先读地图/出生点/规则/时间信息并做好准备，再调用 tank_ready() 确认就绪；所有人确认后才会进入 3 秒倒计时。",
+    };
+    s.readyCheckDelivered = true;
+    s.startDelivered = false;
+    s.lastEventSeq = 0;
+    s.lastWallsVersion = match.sim.wallsVersion;
+    return msg;
+  }
+
+  private buildSpectatorReady(match: ActiveMatch): Record<string, unknown> {
+    const summary = this.readySummary(match);
+    return {
+      type: "ready_update",
+      matchId: match.matchId,
+      phase: "preparing",
+      players: match.players.map((p) => ({
+        seat: p.seat,
+        name: p.name,
+        model: p.model,
+        color: p.color,
+        ready: match.readySeats.has(p.seat),
+        forfeited: summary.forfeited.has(p.seat),
+      })),
+      readyCount: summary.readyCount,
+      total: summary.total,
+      readyTimeoutMs: RULES.readyTimeoutMs,
+      remainingMs: Math.max(0, Math.round(match.readyDeadlineAt - Date.now())),
+    };
+  }
+
+  private broadcastReady(match: ActiveMatch): void {
+    if (this.activeMatch !== match || match.ended) return;
+    const msg = this.buildSpectatorReady(match);
+    for (const conn of this.spectators) conn.send(msg);
   }
 
   private addEvents(match: ActiveMatch, events: SimEvent[]): void {
@@ -624,6 +883,19 @@ export class Manager {
   private afterForfeit(match: ActiveMatch): void {
     if (this.activeMatch !== match || match.ended) return;
     const end = match.sim.getEnd();
+    if (match.phase === "preparing") {
+      if (end.ended) {
+        this.cancelMatch(match, "not_enough_players");
+        return;
+      }
+      const summary = this.readySummary(match);
+      if (summary.total >= 2 && summary.readyCount >= summary.total) {
+        this.beginCountdown(match);
+      } else {
+        this.broadcastReady(match);
+      }
+      return;
+    }
     if (!end.ended) return;
     if (match.phase === "countdown") {
       this.cancelMatch(match, "not_enough_players");
@@ -642,6 +914,7 @@ export class Manager {
       type: "match_end",
       matchId: match.matchId,
       reason,
+      endedAtMs: Date.now(),
       durationMs: Math.max(0, Math.round(match.sim.tick * TICK_MS)),
       ranking,
     };
@@ -680,7 +953,10 @@ export class Manager {
     this.broadcastLobby();
   }
 
-  private cancelMatch(match: ActiveMatch, reason: "not_enough_players" | "all_forfeited"): void {
+  private cancelMatch(
+    match: ActiveMatch,
+    reason: "not_enough_players" | "all_forfeited" | "ready_timeout",
+  ): void {
     if (this.activeMatch !== match) return;
     match.ended = true;
     this.activeMatch = null;
@@ -690,7 +966,7 @@ export class Manager {
       reason,
     };
     const requeued: Session[] = [];
-    if (reason === "not_enough_players") {
+    if (reason === "not_enough_players" || reason === "ready_timeout") {
       const forfeitedBySeat = new Map<number, boolean>();
       for (const t of match.sim.snapshot().tanks) forfeitedBySeat.set(t.seat, t.forfeited);
       for (let seat = 0; seat < match.seatKeys.length; seat++) {
@@ -703,6 +979,7 @@ export class Manager {
         s.state = "queued";
         s.matchSeat = undefined;
         s.startDelivered = false;
+        s.readyCheckDelivered = false;
         s.joinedAt = Date.now();
         s.lastEventSeq = 0;
         s.lastWallsVersion = 0;
