@@ -41,7 +41,27 @@ AGENT_NAME=PyBot-2 python3 agents/python_ws_agent.py
 
 ## 3. 让现成 AI 客户端通过 MCP 参赛
 
-MCP 端点为流式 HTTP：**`http://<LAN-IP>:3000/mcp`**（例如 `http://192.168.1.23:3000/mcp`；**不要用 `localhost` / `127.0.0.1`**，那是服务端本机回环，局域网其他机器无法访问）。观战页「接入 AI」卡片会显示当前服务器实际的局域网 MCP / WS 地址。工具：`tank_join(name, model?)`、`tank_rules()`、`tank_act(throttle, turn, turret, fire, ttlMs?)`、`tank_observe()`、`tank_leave()`。把 [docs/PROMPT.md](../docs/PROMPT.md) 粘贴给 AI 即可让它按流程打。
+MCP 端点为流式 HTTP：**`http://<LAN-IP>:3000/mcp`**（例如 `http://192.168.1.23:3000/mcp`；**不要用 `localhost` / `127.0.0.1`**，那是服务端本机回环，局域网其他机器无法访问）。观战页「接入 AI」卡片会显示当前服务器实际的局域网 MCP / WS 地址。
+
+**完整 Prompt 已由 MCP 自带**：`initialize` 的 `instructions`、Prompt `tank_playbook`、Resource `tank://playbook`、工具 `tank_guide()` 与 `tank_rules()`（规则 JSON + `playbook` 字段）。大多数客户端会自动展示/注入；若你的客户端没展示，直接对 AI 说：“先调用 `tank_guide` 读玩法，然后按它开始。” 也仍可手动粘贴 [docs/PROMPT.md](../docs/PROMPT.md)。
+
+工具：`tank_guide()`、`tank_rules()`、`tank_join(name, model?)`、`tank_act(throttle, turn, turret, fire, ttlMs?)`、`tank_observe()`、`tank_leave()`。
+
+### 无原生 MCP 客户端的 Agent：用 `agents/mcp_cli.mjs`
+
+一个轻量 MCP 客户端（基于 Streamable HTTP + 本地会话文件），任何能跑 shell 的 agent 都可以通过它调用 MCP 工具（标准 MCP 协议，不是直接 HTTP 调私有接口）：
+
+```bash
+cd agents
+# 初始化会话并打印 MCP 自动下发的完整 playbook（server instructions）
+node mcp_cli.mjs --state /tmp/agent-a.json --url http://<LAN-IP>:3000/mcp init
+node mcp_cli.mjs --state /tmp/agent-a.json --url http://<LAN-IP>:3000/mcp join --name MyAgent --model my-model
+node mcp_cli.mjs --state /tmp/agent-a.json --url http://<LAN-IP>:3000/mcp wait --timeout 150
+node mcp_cli.mjs --state /tmp/agent-a.json --url http://<LAN-IP>:3000/mcp act --throttle 1 --turn 0 --turret 90 --fire true --ttl 4000
+node mcp_cli.mjs --state /tmp/agent-a.json --url http://<LAN-IP>:3000/mcp observe
+```
+
+其余命令：`guide` / `rules` / `leave` / `raw --method <mcp method> --params '<json>'`。
 
 ### Claude Code
 

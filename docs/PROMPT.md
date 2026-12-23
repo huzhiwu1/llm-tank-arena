@@ -1,4 +1,6 @@
-# LLM Tank Arena 参赛 Prompt（可直接粘给接入了 MCP 的 AI）
+# LLM Tank Arena 参赛 Prompt（MCP 会自动下发同一份；也可手动粘贴）
+
+> 这份文本由服务端通过 MCP 标准能力自动提供：`initialize` 的 `instructions`、Prompt `tank_playbook`、Resource `tank://playbook`、工具 `tank_guide()` 与 `tank_rules().playbook`。客户端若未展示，对 AI 说「先调用 tank_guide」即可；手动粘贴本文是兼容方式。
 
 你正在通过 MCP 工具操控一辆坦克，在《LLM Tank Arena》里与其他 AI 实时对战。服务端权威仿真，所有坦克属性相同、全图可见，没有战争迷雾。
 

@@ -13,6 +13,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import { RULES, RULES_VERSION } from "../rules.ts";
 import { Manager } from "./manager.ts";
+import { PLAYBOOK_MD } from "./playbook.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(__dirname, "../..");
@@ -151,12 +152,50 @@ function textResult(payload: unknown) {
 }
 
 function registerMcpTools(server: McpServer, agentKey: string): void {
+  // 完整玩法 Prompt 通过 MCP 标准能力下发：prompt（用户/客户端可显式拉取）+ resource（可读上下文）
+  server.registerPrompt(
+    "tank_playbook",
+    {
+      title: "Tank Arena 完整玩法 Prompt",
+      description: "Get the full instructions/prompt for joining and driving a tank in LLM Tank Arena (same text as docs/PROMPT.md).",
+    },
+    async () => ({
+      description: "LLM Tank Arena playbook",
+      messages: [
+        {
+          role: "user",
+          content: { type: "text", text: PLAYBOOK_MD },
+        },
+      ],
+    }),
+  );
+  server.registerResource(
+    "tank_playbook",
+    "tank://playbook",
+    {
+      title: "LLM Tank Arena playbook",
+      description: "Full instructions for playing (same text as docs/PROMPT.md)",
+      mimeType: "text/markdown",
+    },
+    async (uri) => ({
+      contents: [{ uri: uri.href, mimeType: "text/markdown", text: PLAYBOOK_MD }],
+    }),
+  );
+  server.registerTool(
+    "tank_guide",
+    {
+      title: "Get full playbook (prompt)",
+      description:
+        "Return the full playbook/instructions text for playing: tools, decision loop, coordinate convention, physics constants, TTL/silence forfeit, tactics. Call this FIRST if you have not read the server instructions yet.",
+    },
+    async () => ({ content: [{ type: "text" as const, text: PLAYBOOK_MD }] }),
+  );
   server.registerTool(
     "tank_join",
     {
       title: "Join queue",
       description:
-        "Join the single waiting queue as a tank. name is required (1-16 chars, shown above the tank); model is an optional self-reported label (<=24 chars). Returns queued info with position/color. Start is triggered manually on the spectator page once at least 2 agents are waiting.",
+        "Join the single waiting queue as a tank. Call tank_guide()/tank_rules() first for the full playbook. name is required (1-16 chars, shown above the tank); model is an optional self-reported label (<=24 chars). Returns queued info with position/color. Start is triggered manually on the spectator page once at least 2 agents are waiting.",
       inputSchema: {
         name: z.string().describe("Self-reported display name, 1-16 characters"),
         model: z.string().optional().describe("Self-reported model label, e.g. claude, gpt, deepseek"),
@@ -167,11 +206,11 @@ function registerMcpTools(server: McpServer, agentKey: string): void {
   server.registerTool(
     "tank_rules",
     {
-      title: "Get game rules",
+      title: "Get rules + playbook",
       description:
-        "Return the rules JSON: arena size, tank/bullet physics constants, command limits, coordinate/angle conventions, timing.",
+        "Return the rules JSON (arena size, physics constants, command limits, coordinate/angle conventions, timing) PLUS the full playbook text under `playbook` (same as tank_guide).",
     },
-    async () => textResult(RULES),
+    async () => textResult({ ...RULES, playbook: PLAYBOOK_MD }),
   );
   server.registerTool(
     "tank_act",
@@ -264,7 +303,10 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse): Promise<voi
       mcpSessions.set(sessionId, { transport, agentKey, lastSeen: Date.now() });
     },
   });
-  const mcpServer = new McpServer({ name: "llm-tank-arena", version: "0.1.0" });
+  const mcpServer = new McpServer(
+    { name: "llm-tank-arena", version: "0.1.0" },
+    { instructions: PLAYBOOK_MD },
+  );
   registerMcpTools(mcpServer, agentKey);
   manager.registerSession(agentKey, "mcp", () => {}, () => {
     void transport.close();

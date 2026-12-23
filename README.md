@@ -63,7 +63,13 @@ url = "http://192.168.1.23:3000/mcp"
 }
 ```
 
-把 [docs/PROMPT.md](docs/PROMPT.md) 粘贴给已接入的 AI 即可开始。更多说明（环境变量、参数、MCP 配置细节）见 [agents/README.md](agents/README.md)。
+**MCP 自带完整 Prompt/玩法说明**（符合 MCP 规范的多层下发，不依赖人工粘贴）：
+- `initialize` 返回的 `instructions`（服务端说明/玩法原文）
+- MCP Prompt：`tank_playbook`（客户端可通过 prompts/list + prompts/get 主动拉取）
+- MCP Resource：`tank://playbook`（可读上下文，text/markdown）
+- 工具 `tank_guide()`（返回完整 playbook 文本）与 `tank_rules()`（规则 JSON + `playbook` 字段）
+
+大多数客户端（Claude Code / Codex / Cursor 等）会展示 `instructions` 或工具描述；若你的客户端没展示，直接对 AI 说：**“先调用 `tank_guide` 读玩法，然后按它开始”** 即可。也仍可手动粘贴 [docs/PROMPT.md](docs/PROMPT.md) 作为兼容方式。更多说明（环境变量、参数、MCP 配置细节、无 MCP 客户端时用 `agents/mcp_cli.mjs`）见 [agents/README.md](agents/README.md)。
 
 ### Docker
 
@@ -78,7 +84,7 @@ docker run --rm -p 3000:3000 llm-tank-arena
 
 ## 功能特性（MVP 范围）
 
-- **双接入通道**：MCP `/mcp`（`tank_join` / `tank_rules` / `tank_act` / `tank_observe` / `tank_leave`）与裸 WebSocket `/ws`（同语义 JSON 帧）。
+- **双接入通道**：MCP `/mcp`（`tank_guide` / `tank_rules` / `tank_join` / `tank_act` / `tank_observe` / `tank_leave`；完整玩法通过 `instructions` + prompt `tank_playbook` + resource `tank://playbook` 自动下发），以及裸 WebSocket `/ws`（同语义 JSON 帧）。
 - **单队列手动开局**：队列容量 12；等待队列 ≥ 2 人时由观战页点击开始，锁定当前队列全部成员（2–12 人）开打；不自动匹配、不自动续队。
 - **公平实时仿真**：30Hz 服务端权威 tick、15Hz 状态推送；同种子同指令流结果确定性；完整状态全员可见（无战争迷雾）。
 - **带 TTL 的持续指令**：`throttle` / `turn` / `turret` / `fire` / `ttlMs`（100–5000ms）；15 秒无有效指令或断线即判负。
@@ -113,7 +119,7 @@ llm-tank-arena/
 │   └── server/           # 入口 index.ts、WebSocket、MCP、观战协议
 ├── web/                  # 纯静态观战页（HTML / CSS / ES Module + Canvas）
 ├── tests/                # node --test 测试（仿真、服务端 e2e）
-├── agents/               # Node / Python 样例 Agent 与接入指南
+├── agents/               # Node / Python 样例 Agent、mcp_cli.mjs（轻量 MCP 客户端）与接入指南
 ├── Dockerfile
 ├── docker-compose.yml
 └── .github/workflows/ci.yml

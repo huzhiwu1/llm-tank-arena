@@ -349,7 +349,26 @@ test("MCP smoke: tools/list, join, rules, lazy match_started, act/observe, leave
 
   const tools = await client.listTools();
   const names = tools.tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ["tank_act", "tank_join", "tank_leave", "tank_observe", "tank_rules"]);
+  assert.deepEqual(names, ["tank_act", "tank_guide", "tank_join", "tank_leave", "tank_observe", "tank_rules"]);
+
+  // 完整 prompt 通过 MCP 标准能力自动下发：initialize instructions / prompt / resource
+  const instructions = client.getInstructions();
+  assert.equal(typeof instructions, "string");
+  assert.ok(instructions!.includes("tank_join"), "server instructions should carry playbook");
+  assert.ok(instructions!.includes("tank_act"), "server instructions should carry loop guidance");
+
+  const prompts = await client.listPrompts();
+  assert.ok(prompts.prompts.some((p) => p.name === "tank_playbook"), "prompt tank_playbook registered");
+  const promptRes = await client.getPrompt({ name: "tank_playbook" });
+  assert.ok(JSON.stringify(promptRes.messages).includes("tank_join"));
+
+  const resourceRes = await client.readResource({ uri: "tank://playbook" });
+  assert.ok(JSON.stringify(resourceRes.contents).includes("tank_act"));
+
+  const guideRaw = await client.callTool({ name: "tank_guide", arguments: {} });
+  const guideText = (guideRaw as any)?.content?.[0]?.text;
+  assert.equal(typeof guideText, "string");
+  assert.ok(guideText.includes("tank_act") && guideText.includes("15"));
 
   const parse = (res: any): AnyMsg => {
     const text = res?.content?.[0]?.text;
@@ -360,6 +379,8 @@ test("MCP smoke: tools/list, join, rules, lazy match_started, act/observe, leave
   const rules = parse(await client.callTool({ name: "tank_rules", arguments: {} }));
   assert.equal(rules.rulesVersion, "1.0");
   assert.equal(rules.bullet.speed, 420);
+  assert.equal(typeof rules.playbook, "string", "tank_rules also embeds playbook");
+  assert.ok(String(rules.playbook).includes("tank_join"));
 
   const joined = parse(await client.callTool({ name: "tank_join", arguments: { name: "McpBot", model: "mcp-test" } }));
   assert.equal(joined.type, "queued");

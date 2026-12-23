@@ -119,10 +119,13 @@ export class Simulation {
 - 会话身份用 SDK 的 session（工具处理器闭包捕获会话 key，无需传 token）。
 - 工具（`McpServer.registerTool`；结果用 `{content:[{type:"text", text: JSON.stringify(payload)}]}` 返回）：
   - `tank_join` 参数 `{name: string, model?: string}` → 返回 `queued` 同结构 JSON。
-  - `tank_rules` 无参数 → 规则 JSON。
+  - `tank_guide` 无参数 → 完整 playbook 文本（Markdown；与 docs/PROMPT.md 同源）。
+  - `tank_rules` 无参数 → 规则 JSON + `playbook` 字段（同 tank_guide 文本）。
   - `tank_act` 参数 `{throttle:number, turn:number, turret:number, fire:boolean, ttlMs?:number}` → 返回与 WS act 响应相同（`state`/`countdown`/`match_end`/`queued`/`idle`/`error`）。
   - `tank_observe` 无参数 → 同 observe 响应。
   - `tank_leave` 无参数 → `{type:"idle"}`。
+- 完整 prompt 由 MCP 自动下发（多层，兼容不同客户端展示策略）：`initialize` 结果 `instructions = PLAYBOOK_MD`；注册 prompt `tank_playbook`（prompts/get 返回 user 消息文本 = PLAYBOOK_MD）；注册 resource `tank://playbook`（text/markdown = PLAYBOOK_MD）；`PLAYBOOK_MD` 运行时读取 `docs/PROMPT.md`（缺失时用最小回退文本）。
+- `agents/mcp_cli.mjs`：轻量标准 MCP Streamable HTTP 客户端（init/guide/rules/join/observe/wait/act/leave/raw），会话 ID 存于 `--state` 文件，用于无原生 MCP 客户端的 agent 或调试。
 - MCP 无服务端推送：`match_started` / 新事件 / `match_end` 在下次 `tank_act`/`tank_observe` 返回；若对局结束时该 agent 还没收到 `match_started` 之后的任何响应，则响应应为 `match_started`（带原始 `startsInMs:3000` 仍可）+ 当前状态/结果；实现上可简化为：每次工具调用返回“该会话自上次响应以来的状态机消息”：`match_started`（一次性）、`state`（若 playing）、`match_end`（若已结束/刚结束）。若已进入 playing，`tank_act` 返回 `state` 对象本身（含 `me/tanks/bullets/events`）；保证 AI 总能拿到 `phase/remainingMs`。
 - 简化实现约束：MCP 会话在会话关闭或 60s 无请求时回收（队列中/对局中也适用：60s 无工具调用 → 若在队列移除，若在对局中判负 `disconnect` 并关闭传输）。WS 连接不按空闲时间回收。
 

@@ -137,7 +137,8 @@ CLOSED <───────────┴────────────
 
 1. **MCP（推荐给 Claude Code / Codex / Cursor 等现成客户端）**
    - 端点：`POST /mcp`（Streamable HTTP）。
-   - 工具：`tank_join(name, model?)`、`tank_rules()`、`tank_act(throttle, turn, turret, fire, ttlMs)`、`tank_observe()`、`tank_leave()`。
+   - 工具：`tank_guide()`、`tank_rules()`（规则 + playbook）、`tank_join(name, model?)`、`tank_act(throttle, turn, turret, fire, ttlMs)`、`tank_observe()`、`tank_leave()`。
+   - 完整玩法 Prompt 由 MCP 自动提供：`initialize.instructions`、Prompt `tank_playbook`、Resource `tank://playbook`、`tank_guide()`；若客户端不展示 `instructions`，让 AI 先调用 `tank_guide` 即可。
    - 身份绑定当前 MCP 会话；工具无需传 token。
    - `tank_act` 下发指令并**在响应中直接返回最新状态与事件**，减少一次往返。
    - `tank_observe` 只读返回最新状态与自上次以来事件（用于思考/等待间隙）。
