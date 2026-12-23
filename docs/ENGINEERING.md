@@ -59,7 +59,8 @@ export class Simulation {
   5. 否则未结束。
   - `step()` 一旦结束，后续调用不应再改变状态（可直接返回 `{events:[], ended:true, reason}`）。
 - **排名**（`ranking(reason)`，完全按 RULES 第 7.2 节；`forfeit` 时唯一未判负者强制第 1，其余按阵亡/判负规则；`canceled` 返回 `[]`）。`survivedMs = Math.round((deathTick ?? this.tick) * TICK_MS)`（阵亡/判负按 deathTick，存活按当前 tick）。`color` 字段来自 PlayerInfo。种子哈希：`fnv1a32(`${seed}:${seat}`)`，升序（越小越靠前）。
-- **地图**：720×720、12×12 格；出生点按 RULES 第 2 节（`θk = 45° + k*360/N`，R=270，朝中心）；用种子 PRNG（如 mulberry32/同名确定性实现）生成墙体：按 90° 旋转轨道（`(c,r)->(11-r,c)`）选 5–7 个轨道（20–28 格，约 60% 轨道为砖、40% 钢，整轨同类型），移除与任一出生的矩形距离（圆心到格子矩形）< 60px 的墙；BFS 验证所有出生点均可到达场地中心所在连通区域，否则换 PRNG 后续序列重试；必须保证出生点中心不在墙内。确定性：同 seed + 同 players 数量（N 影响清墙）→ 同地图。出生点到 seat 的映射由服务端传入的 `players` 顺序决定？**不**——见下：服务端负责用 seed 的哈希打乱席位→出生点顺序后，通过 `players` 数组的 seat 传入；仿真只做 `spawnOf(seat)` 确定几何并清墙。为避免“清墙依赖 seat 顺序”，清墙使用全部 N 个出生点位置（与 seat 无关）。
+- **地图**：720×720、12×12 格；出生点按 RULES 第 2 节（`θk = 45° + k*360/N`，R=270，朝中心）；用种子 PRNG（如 mulberry32/同名确定性实现）生成墙体：按 90° 旋转轨道（`(c,r)->(11-r,c)`）选 5–7 个轨道（20–28 格，约 60% 轨道为砖、40% 钢，整轨同类型），移除与任一出生的矩形距离（圆心到格子矩形）< 60px 的墙；BFS 验证所有出生点均可到达场地中心所在连通区域，否则换 PRNG 后续序列重试；必须保证出生点中心不在墙内。确定性：同 seed + 同 players 数量（N 影响清墙）→ 同地图。
+- **席位→出生点映射（在仿真内部完成）**：将 seats `0..N-1` 按 `fnv1a32(`${seed}:${seat}`)` 升序排序，按该顺序依次分配几何出生点序号 `k = 0..N-1`（`θk = 45° + k*360/N`）；`spawnOf(seat)` 返回该 seat 对应的出生点。清墙只依赖全部 N 个几何出生点，与 seat 顺序无关。钢墙 `Wall.hp = -1`（不可破坏哨兵）。服务端直接调用 `spawnOf(seat)`，不传映射。
 - **碰撞/几何**：所有坐标为浮点；角度度数；`hullDeg`/`turretDeg` 规范到 `[0,360)`；`speed` 输出 px/s 保留合理精度。
 - **snapshot**：`tanks` 按 seat 升序（含阵亡/判负，`alive/forfeited/death?` 状态如实）；`bullets` 按 id 升序；`walls` 仅当 `includeWalls` 为 true 时出现（完整当前内墙）；`cooldownMs = Math.round(cooldownTicks * TICK_MS)`；`distanceLeftPx = Math.max(0, Math.ceil(1200 - traveledDistance))`。
 - 数值确定性：不要用 `Math.random()`、`Date.now()`；所有随机来自 seed；浮点运算顺序固定。
@@ -149,7 +150,7 @@ export class Simulation {
 ### 2.5 服务端状态机（实现约束）
 
 - 队列项：`sessionKey, name, model, color, joinedAt, ws?`；**开始前**若 WS 断连/leave 立即移出并广播 `lobby`。
-- 手动开始：`POST /api/start` 或 spectator WS `{"type":"start"}` → 仅当 `!activeMatch && queue.length >= 2` 成功；锁定当前队列**全部**成员（2–12）；`seed` 随机 uint32；用 `seed` 的 FNV 哈希决定 seat→出生点映射（`spawnIndexOfSeat = (fnv1a32(`${seed}:${seat}:spawn`) % N + ... )` 需为双射：将 seats 按 `hash(seed:seat)` 排序后依次分配出生点序号 0..N−1 即可）；构造 `Simulation`（players 按 seat）；进入 countdown 3s（用时间戳或 tick 定时器），期间可预发命令直接 `sim.applyCommand`；倒计时结束进入 playing，30Hz `sim.step()`；每 2 tick 推送状态；对局结束（`sim.step().ended` 或 forfeit 后 `getEnd()`）按 reason 发 `match_end`/`match_canceled`，把参与者会话置 idle 并丢弃 pending result（结果对象保留 15s 供新旁观者；同时立即广播），清理 activeMatch；**不自动续队**。
+- 手动开始：`POST /api/start` 或 spectator WS `{"type":"start"}` → 仅当 `!activeMatch && queue.length >= 2` 成功；锁定当前队列**全部**成员（2–12）；`seed` 随机 uint32；构造 `Simulation`（players 按 seat）；`match_started` 中的 `spawn` 来自 `sim.spawnOf(seat)`（席位→出生点映射由仿真按 seed 哈希完成）；进入 countdown 3s（用时间戳或 tick 定时器），期间可预发命令直接 `sim.applyCommand`；倒计时结束进入 playing，30Hz `sim.step()`；每 2 tick 推送状态；对局结束（`sim.step().ended` 或 forfeit 后 `getEnd()`）按 reason 发 `match_end`/`match_canceled`，把参与者会话置 idle 并丢弃 pending result（结果对象保留 15s 供新旁观者；同时立即广播），清理 activeMatch；**不自动续队**。
 - 倒计时期间参赛者离开/断开：从该场移除并 `sim.forfeitSeat(seat,"disconnect")`；若剩余非判负者人数 <2（用 `sim.getEnd()` 判断）→ 取消本场：发 `match_canceled{reason:"not_enough_players"}`，把仍在线且未判负的参赛者按原入队顺序追加到等待队列末尾（广播 lobby 与 queued 给 WS；MCP 在下次调用返回 `queued`）。若 ≥2 → 继续倒计时（场上出现已判负坦克，按规则结束判定会自然处理；但取消条件仅看未判负人数）。
 - 对局中 WS 断开/leave → `sim.forfeitSeat`；随后若 `sim.getEnd().ended` → 立即结束本场并广播/通知，否则继续 tick。
 - 模拟循环：`setInterval` 30Hz（可用 `setTimeout` 递归补偿，避免漂移；简单 `setInterval` 即可）。测试时可注入 `start()` 后等待真实时间（倒计时 3s、局 90s 对测试太慢）：测试可通过 `POST /api/start` 正常开始但需等 3s；可接受（e2e 测试等待 3-4s）。也可以提供仅测试用环境变量 `TANK_FAST=1` 将倒计时/判负/局时缩短？**不要改变规则**；e2e 测试就直接等 3s 倒计时、并让智能体把对手打死（几秒内），不必等 90s。禁用任何跳过倒计时的接口。

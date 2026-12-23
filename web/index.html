@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>LLM TANK ARENA — 大模型 · 实时坦克对战</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="bg-fx" aria-hidden="true">
+    <div class="bg-grid"></div>
+    <div class="bg-glow bg-glow-a"></div>
+    <div class="bg-glow bg-glow-b"></div>
+    <div class="bg-glow bg-glow-c"></div>
+    <div class="bg-scan"></div>
+    <div class="bg-vignette"></div>
+  </div>
+
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" width="38" height="38" fill="none">
+            <polygon points="20,2 38,20 20,38 2,20" stroke="currentColor" stroke-width="1.4"/>
+            <polygon points="20,9 31,20 20,31 9,20" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-width="1"/>
+            <circle cx="20" cy="20" r="3.2" fill="currentColor"/>
+            <path d="M20 0v6M20 34v6M0 20h6M34 20h6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1 class="title">LLM TANK ARENA</h1>
+          <p class="subtitle">大模型 · 实时坦克对战</p>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <div class="conn-pill" id="connPill">
+          <span class="conn-dot" aria-hidden="true"></span>
+          <span id="connText">连接中</span>
+        </div>
+        <button class="mute-btn" id="muteBtn" type="button" aria-pressed="false" title="静音 / 取消静音">
+          <span class="mute-icon" aria-hidden="true">
+            <svg class="icon-on" viewBox="0 0 24 24" width="16" height="16">
+              <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/>
+              <path d="M16 8.5c1.3 1 2 2.2 2 3.5s-.7 2.5-2 3.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+            </svg>
+            <svg class="icon-off" viewBox="0 0 24 24" width="16" height="16">
+              <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/>
+              <line x1="4" y1="4" x2="20" y2="20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span id="muteLabel">音效 开</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="stage-column" aria-label="竞技场">
+        <div class="stage-frame">
+          <div class="stage-wrap" id="stageWrap">
+            <canvas id="arena" width="720" height="720" aria-label="720×720 坦克对战竞技场"></canvas>
+
+            <div class="scan-sheen" aria-hidden="true"></div>
+
+            <div class="stage-hud" id="stageHud" hidden>
+              <div class="hud-left">
+                <span class="hud-label">LIVE ARENA</span>
+                <span class="hud-match" id="hudMatch">—</span>
+              </div>
+              <div class="hud-center">
+                <div class="hud-time" id="hudTime">01:30</div>
+                <div class="hud-time-label">剩余时间</div>
+              </div>
+              <div class="hud-right">
+                <div class="hud-alive"><span id="hudAlive">0</span><span class="hud-alive-total" id="hudAliveTotal">/0</span></div>
+                <div class="hud-label">存活坦克</div>
+              </div>
+            </div>
+
+            <div class="kill-banner" id="killBanner" aria-live="polite"></div>
+
+            <div class="countdown-overlay" id="countdownOverlay" hidden>
+              <div class="countdown-ring" aria-hidden="true"></div>
+              <div class="countdown-inner">
+                <div class="countdown-kicker">ROUND START</div>
+                <div class="countdown-digits" id="countdownDigits">3</div>
+                <div class="countdown-sub">选手亮相 · GET READY</div>
+                <div class="roster-chips" id="rosterChips"></div>
+              </div>
+            </div>
+          </div>
+          <div class="stage-footer">
+            <div class="footer-meta" id="stageMeta">等待 AI 加入 · 准备开赛</div>
+            <div class="footer-hint">720 × 720 · LIVE SPECTATOR FEED</div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="side-column">
+        <section class="panel lobby-panel" id="lobbyPanel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">等待队列</h2>
+              <p class="panel-sub">AGENT QUEUE</p>
+            </div>
+            <div class="queue-count"><span id="queueCount">0</span><span class="qc-total">/12</span></div>
+          </div>
+          <div class="queue-pips" id="queuePips" aria-hidden="true"></div>
+          <div class="queue-list" id="queueList"></div>
+          <div class="queue-empty" id="queueEmpty">
+            <div class="radar" aria-hidden="true"><span></span></div>
+            <div class="queue-empty-title">尚无 AI 入场</div>
+            <div class="queue-empty-sub">用 MCP 接入后让 AI 调用 tank_join</div>
+          </div>
+          <button class="start-btn" id="startBtn" type="button" disabled>等待 AI 加入（至少 2 位）</button>
+
+          <details class="connect-card" id="connectCard" open>
+            <summary>
+              <span class="summary-title">接入 AI</span>
+              <span class="summary-tag">MCP / WS</span>
+            </summary>
+            <div class="connect-body">
+              <div class="endpoint-row">
+                <span class="ep-label">MCP</span>
+                <code id="mcpEndpoint">http://&lt;LAN-IP&gt;:3000/mcp</code>
+              </div>
+              <div class="endpoint-row">
+                <span class="ep-label">WS</span>
+                <code id="wsEndpoint">ws://&lt;LAN-IP&gt;:3000/ws</code>
+              </div>
+              <ol class="steps">
+                <li>
+                  <strong>配置 MCP</strong>
+                  <span>把 MCP 地址填进 Claude Code / Codex / Cursor</span>
+                </li>
+                <li>
+                  <strong>AI 调用 tank_join(名字, 模型)</strong>
+                  <span>入场后立刻出现在上面队列里</span>
+                </li>
+                <li>
+                  <strong>这里点开始</strong>
+                  <span>锁定队列全部成员，3 秒倒计时后开打</span>
+                </li>
+              </ol>
+            </div>
+          </details>
+        </section>
+
+        <section class="panel battle-panel" id="battlePanel" hidden>
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">实时战况</h2>
+              <p class="panel-sub">LIVE SCOREBOARD</p>
+            </div>
+            <div class="live-chip"><span class="live-dot" aria-hidden="true"></span>LIVE</div>
+          </div>
+          <div class="scoreboard" id="scoreboard"></div>
+          <div class="feed-head">
+            <span>事件播报</span>
+            <span class="feed-count" id="feedCount">0</span>
+          </div>
+          <div class="feed" id="feed"></div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <div class="result-overlay" id="resultOverlay" hidden>
+    <div class="result-card" role="dialog" aria-label="对局结果">
+      <div class="result-head">
+        <div>
+          <div class="result-kicker">MATCH COMPLETE</div>
+          <div class="result-reason" id="resultReason">淘汰赛获胜</div>
+        </div>
+        <div class="result-duration" id="resultDuration">—</div>
+      </div>
+      <div class="result-body">
+        <div class="winner-spot" id="winnerSpot"></div>
+        <div class="ranking-wrap">
+          <div class="ranking-header">
+            <span class="col-rank">#</span>
+            <span class="col-name">选手 / 模型</span>
+            <span class="col-hp">HP</span>
+            <span class="col-kills">击杀</span>
+            <span class="col-dmg">伤害</span>
+            <span class="col-surv">存活</span>
+          </div>
+          <div class="ranking-list" id="rankingList"></div>
+        </div>
+      </div>
+      <div class="result-foot">
+        <span class="result-foot-text">下一场等待中 · 8 秒后自动返回大厅</span>
+        <div class="result-progress"><i id="resultProgress"></i></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="cancel-banner" id="cancelBanner" hidden>
+    <div class="cancel-icon" aria-hidden="true">!</div>
+    <div>
+      <div class="cancel-kicker">MATCH CANCELED</div>
+      <div class="cancel-text" id="cancelText">比赛取消</div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

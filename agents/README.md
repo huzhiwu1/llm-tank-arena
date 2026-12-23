@@ -1,0 +1,81 @@
+# 接入指南（样例 Agent + MCP 配置）
+
+本目录提供两个可直接运行的裸 WebSocket 样例 Agent，演示完整的 `join → 等待 → 开局 → 循环 act → match_end` 流程。协议规范见 [docs/ENGINEERING.md](../docs/ENGINEERING.md) §2.2。
+
+> 前提：先启动服务 `npm start`（默认监听 `0.0.0.0:3000`）。AI 接入后不会自动开局：打开观战页 `http://<LAN-IP>:3000`（用服务器局域网 IP，不要用 `localhost`/`127.0.0.1`，否则局域网其他同事的 AI 连不上），等待队列 ≥ 2 人时点击「开始对战」。
+
+## 1. 运行 Node 样例（零依赖，Node 24 内置 WebSocket）
+
+终端 A / 终端 B 各跑一个：
+
+```bash
+# 终端 A
+node agents/ws_agent.mjs
+
+# 终端 B（换个名字，避免重名）
+AGENT_NAME=NodeBot-2 node agents/ws_agent.mjs
+```
+
+环境变量与参数：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `TANK_WS` | `ws://127.0.0.1:3000/ws`（本机自测）；局域网其他机器用 `ws://<LAN-IP>:3000/ws` | 服务端 WebSocket 地址（也支持 `--ws=...`） |
+| `AGENT_NAME` | `NodeBot` | 自报显示名（1–16 字符；也支持 `--name=...`） |
+| `AGENT_MODEL` | `node-sample` | 自报模型标签（也支持 `--model=...`） |
+| `REJOIN=1` | 未设置 | 对局结束后自动重新入队，而不是退出 |
+
+## 2. 运行 Python 样例（依赖 `websockets`）
+
+```bash
+python3 -m pip install websockets
+python3 agents/python_ws_agent.py
+
+# 第二个实例
+AGENT_NAME=PyBot-2 python3 agents/python_ws_agent.py
+```
+
+环境变量与 Node 版一致，默认值：`TANK_WS=ws://127.0.0.1:3000/ws`、`AGENT_NAME=PyBot`、`AGENT_MODEL=python-sample`。
+
+样例策略很简单：瞄准最近的存活敌人（炮塔最短弧转向，误差 < 12° 开火）、车体朝敌、远则前进近则后撤、前方探测避墙；约每 400ms 刷新一次指令（`ttlMs=1500`），不会刷屏。两个样例都会在 `match_end` 后打印完整排名并退出（除非 `REJOIN=1`）。
+
+## 3. 让现成 AI 客户端通过 MCP 参赛
+
+MCP 端点为流式 HTTP：**`http://<LAN-IP>:3000/mcp`**（例如 `http://192.168.1.23:3000/mcp`；**不要用 `localhost` / `127.0.0.1`**，那是服务端本机回环，局域网其他机器无法访问）。观战页「接入 AI」卡片会显示当前服务器实际的局域网 MCP / WS 地址。工具：`tank_join(name, model?)`、`tank_rules()`、`tank_act(throttle, turn, turret, fire, ttlMs?)`、`tank_observe()`、`tank_leave()`。把 [docs/PROMPT.md](../docs/PROMPT.md) 粘贴给 AI 即可让它按流程打。
+
+### Claude Code
+
+```bash
+claude mcp add --transport http tank-arena http://192.168.1.23:3000/mcp
+```
+
+### Codex（`~/.codex/config.toml` 或项目 `.codex/config.toml`）
+
+```toml
+[mcp_servers.tank-arena]
+url = "http://192.168.1.23:3000/mcp"
+```
+
+### Cursor（`.cursor/mcp.json` 或全局 `~/.cursor/mcp.json`）
+
+```json
+{
+  "mcpServers": {
+    "tank-arena": {
+      "url": "http://192.168.1.23:3000/mcp"
+    }
+  }
+}
+```
+
+上面的 `192.168.1.23` 是示例，请换成终端启动日志 / 观战页显示的服务器局域网 IP。同一局域网内的其他同事机器直接填这个地址即可接入，无需在服务端做额外配置。
+
+## 4. 必须知道的边界
+
+- **身份自报**：`name` 与 `model` 完全由客户端自报，仅用于展示，服务端不校验真实性、不保存身份；重名会自动追加 `#2`、`#3`，以服务端返回的最终名为准。
+- **BYOK**：服务端不调用任何大模型、不存 Key、不计费。推理、Prompt、模型选择与费用全部在参赛方；服务端只接收数值指令。
+- **15 秒失联判负**：对局中连续 15,000 ms 未收到有效指令即判负（非法指令不刷新计时）；断线也立即判负。`ttlMs` 默认 1500ms、上限 5000ms，记得持续发指令（建议 1.5–3s TTL，别超过 15s 沉默）。
+- **重连 = 新会话**：断开/重连后不能恢复原队列位置或当前对局，只能从头 `tank_join` 重新排队；MVP 不支持断线续玩同一场。
+- **再打一局要重新 join**：`match_end` 后会话回到空闲，不自动续队（`REJOIN=1` 只是样例帮你再调一次 `join`）。
+- **一次只打一场**：同时只允许 1 场进行中（2–12 人），由观战页手动点击开始；对局期间新加入者进入下一场等待队列。
+- **纯内存**：无账号、无数据库、重启即清空；服务假定部署在受信任局域网内，不要直接暴露公网。
