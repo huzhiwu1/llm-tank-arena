@@ -1,0 +1,179 @@
+# 工程契约（供并行开发对齐）
+
+> 规范来源：`docs/PRD.md` 与 `docs/RULES.md`。本文件只补充实现层的接口与报文约定，冲突时以规则/PRD 为准并回报。
+
+## 0. 运行环境与目录
+
+- Node.js 24（原生运行 `.ts`，需 `import ... from "./x.ts"` 带扩展名；只用可擦除 TS 语法：禁 enum / namespace / 参数属性）。
+- 无构建步骤：`npm start` = `node src/server/index.ts`；前端为 `web/` 下的纯静态文件（HTML/CSS/ES Module JS + Canvas），由服务端直接托管。
+- 依赖：`ws`、`@modelcontextprotocol/sdk`、`zod`；测试用 `node --test tests/*.test.ts`；类型检查 `npm run typecheck`（`tsc --noEmit`）。
+- 目录（写权限按任务分配，**不要改别人目录的文件**）：
+  - `src/rules.ts`、`src/types.ts`（已定稿，只读）
+  - `src/sim/**` + `tests/sim.test.ts`（仿真内核）
+  - `src/server/**` + `tests/server.test.ts`（HTTP / WS / MCP / 队列 / 生命周期）
+  - `web/**`（观战页）
+  - `agents/**`、`docs/PROMPT.md`、`Dockerfile`、`docker-compose.yml`、`.github/workflows/ci.yml`、`README.md`（接入物料与运维）
+
+## 1. 仿真内核接口（`src/sim/index.ts`）
+
+```ts
+import type { PlayerInfo, RawCommand, CommandResult, SimEvent, EndReason, RankingEntry, SimSnapshot, SimStepResult, SimEndStatus, SpawnInfo } from "../types.ts";
+
+export interface SimOptions {
+  seed: number;                 // uint32
+  players: PlayerInfo[];        // seat 0..n-1，颜色/名字/模型由服务端传入
+}
+
+export class Simulation {
+  readonly seed: number;
+  readonly players: PlayerInfo[];
+  readonly walls: Wall[];       // 当前内墙（完整数组；砖墙打碎后移除）
+  tick: number;                 // 已执行 tick 数，初始 0
+  wallsVersion: number;         // 初始 0，每碎一块砖 +1
+
+  constructor(opts: SimOptions);
+  spawnOf(seat: number): SpawnInfo;
+  applyCommand(seat: number, raw: unknown): CommandResult;
+  forfeitSeat(seat: number, reason?: string): SimEvent | null;
+  step(): SimStepResult;
+  getEnd(): SimEndStatus;
+  ranking(reason: EndReason): RankingEntry[];
+  snapshot(opts?: { includeWalls?: boolean }): SimSnapshot;
+}
+```
+
+语义要点（与 RULES 对应）：
+
+- **tick 定义**：`this.tick` = 已执行 tick 数。`step()` 执行的是“当前 tick 索引”（`const t = this.tick`），完成后 `this.tick += 1`；本次产生的 `SimEvent.tick = t`；`snapshot().tick = this.tick`；`remainingMs = Math.max(0, Math.round(RULES.roundMs - this.tick * TICK_MS))`。
+- **指令**：`applyCommand` 校验并截断（越界 clamp、`turret` 模 360、`ttlMs` 缺省 1500、clamp [100,5000] 并取整为 tick：`ttlTicks = Math.max(1, Math.ceil(ttlMs * tickHz / 1000))`）；非法（非对象、缺 `throttle/turn/turret/fire`、非有限数、`fire` 非布尔、`ttlMs` 非有限数）→ `{accepted:false, error}` 且**不**更新 `lastValidCommandTick`；合法 → `{accepted:true}`，记录 `cmdTick = this.tick`、`lastValidCommandTick = this.tick`。倒计时期间（服务端尚未调用 `step()`，tick=0）可预发，开打首个 tick 生效。
+- **每 tick 开始**：对每辆未判负坦克：(a) `tick - cmdTick >= ttlTicks` 则清空输入（throttle=0, turn=0, fire=false，炮塔目标保留）；(b) `tick - lastValidCommandTick >= SILENCE_TICKS(450)` → 判负（`forfeited=true, alive=false, deathTick=tick`，事件 `forfeit{seat, reason:"silence"}`）。初始 `lastValidCommandTick = 0`（即从未发过指令会在 `step()` 执行第 450 个 tick 时判负）。
+- **物理**：见 RULES 第 5 节结算顺序；30Hz 固定 dt=1/30；坦克速度为沿车体方向的带符号标量，目标速度由 throttle 映射（>0: ×150；<0: ×90），以 accel 300 px/s² 向目标线性逼近；车体角速度 = turn×180°/s；炮塔按最短角度路径以 360°/s 逼近目标角；开火冷却 600ms = 18 tick；子弹 420 px/s（`vx=speed*cos(turret)`, `vy=speed*sin(turret)`），每 tick 位移 14px，请用子步或连续碰撞避免穿透；子弹总飞行距离 1200px，最多反弹 4 次（第 5 次撞墙即消失）；钢墙/边界镜面反射：撞竖直面翻转 vx，撞水平面翻转 vy（角点可同时翻转，保证不卡墙）；砖墙中弹：hp−1、子弹消失、hp 0 移除墙体并 `wallsVersion++` + `wall_break{x,y}`（x,y 为格子左上角 px）；坦克中弹：hp=hp-bullet.damage（damage 固定 1）、子弹消失、`hit{target,by,hp}`；hp≤0 → `alive=false`、`deathTick=tick`、`destroyed{target,by}`；击杀/伤害归属：`by` 为子弹 owner；`damage += 1` 给 owner（无论打谁，包含自己）；`kills += 1` 仅当 target≠owner 且目标此前 alive。
+- **自伤**：`bounced=false` 时子弹不与 owner 碰撞；首次撞墙反弹后置 `bounced=true`，此后可与任何人碰撞（包括 owner）。
+- **同 tick 结算**：按席位号升序处理坦克；子弹按 id 升序（id 从 1 自增）；死亡坦克不再行动/开火；同一 tick 已死亡坦克不再被后续子弹计伤害（跳过不存活目标）。若子弹同 tick 多重命中同一目标：按 id 顺序，目标 hp 归零后后续命中跳过。
+- **坦克碰撞**：圆形半径 16 对边界/墙体做轴向分离（先 x 后 y，贴墙滑动）；坦克-坦克圆心距 < 32 时沿连线各推开一半（按 seat 固定顺序迭代 2 次即可，保证确定性）。
+- **结束判定**（每次 `step()` 后、`getEnd()` 中与 `forfeitSeat` 后统一按此顺序计算并缓存）：
+  1. `active = tanks.filter(t => !t.forfeited).length`；`active === 0` → `canceled`；
+  2. `active === 1` → `forfeit`（唯一未判负者第 1，见排名）；
+  3. `aliveCount <= 1` → `last_alive`；
+  4. `this.tick >= ROUND_TICKS(2700)` → `timeout`；
+  5. 否则未结束。
+  - `step()` 一旦结束，后续调用不应再改变状态（可直接返回 `{events:[], ended:true, reason}`）。
+- **排名**（`ranking(reason)`，完全按 RULES 第 7.2 节；`forfeit` 时唯一未判负者强制第 1，其余按阵亡/判负规则；`canceled` 返回 `[]`）。`survivedMs = Math.round((deathTick ?? this.tick) * TICK_MS)`（阵亡/判负按 deathTick，存活按当前 tick）。`color` 字段来自 PlayerInfo。种子哈希：`fnv1a32(`${seed}:${seat}`)`，升序（越小越靠前）。
+- **地图**：720×720、12×12 格；出生点按 RULES 第 2 节（`θk = 45° + k*360/N`，R=270，朝中心）；用种子 PRNG（如 mulberry32/同名确定性实现）生成墙体：按 90° 旋转轨道（`(c,r)->(11-r,c)`）选 5–7 个轨道（20–28 格，约 60% 轨道为砖、40% 钢，整轨同类型），移除与任一出生的矩形距离（圆心到格子矩形）< 60px 的墙；BFS 验证所有出生点均可到达场地中心所在连通区域，否则换 PRNG 后续序列重试；必须保证出生点中心不在墙内。确定性：同 seed + 同 players 数量（N 影响清墙）→ 同地图。出生点到 seat 的映射由服务端传入的 `players` 顺序决定？**不**——见下：服务端负责用 seed 的哈希打乱席位→出生点顺序后，通过 `players` 数组的 seat 传入；仿真只做 `spawnOf(seat)` 确定几何并清墙。为避免“清墙依赖 seat 顺序”，清墙使用全部 N 个出生点位置（与 seat 无关）。
+- **碰撞/几何**：所有坐标为浮点；角度度数；`hullDeg`/`turretDeg` 规范到 `[0,360)`；`speed` 输出 px/s 保留合理精度。
+- **snapshot**：`tanks` 按 seat 升序（含阵亡/判负，`alive/forfeited/death?` 状态如实）；`bullets` 按 id 升序；`walls` 仅当 `includeWalls` 为 true 时出现（完整当前内墙）；`cooldownMs = Math.round(cooldownTicks * TICK_MS)`；`distanceLeftPx = Math.max(0, Math.ceil(1200 - traveledDistance))`。
+- 数值确定性：不要用 `Math.random()`、`Date.now()`；所有随机来自 seed；浮点运算顺序固定。
+
+## 2. 服务端对外协议（`src/server/**`）
+
+端口 `PORT` 默认 3000，监听 `0.0.0.0`。单进程内存态；同时只允许 1 场进行中；等待队列容量 12。
+
+### 2.1 HTTP
+
+| 方法/路径 | 说明 |
+|---|---|
+| `GET /healthz` | `{ok:true, uptimeSec:number, activeMatch:boolean, queueSize:number}` |
+| `GET /api/rules` | 返回规则 JSON（RULES + 由种子哈希等实现说明可不含） |
+| `POST /api/start` | 手动开始；成功 200 `{ok:true, matchId}`；失败 409 `{ok:false, code:"no_match"|"not_enough_players"|"match_running", message}` |
+| `POST/GET/DELETE /mcp` | MCP Streamable HTTP（`@modelcontextprotocol/sdk` 1.32.x，有状态会话） |
+| 静态文件 | `GET /` → `web/index.html`；其余 `GET /<name>` 从 `web/` 目录按安全路径返回（js/html/css 正确 Content-Type） |
+
+### 2.2 Agent WebSocket：`/ws`
+
+连接建立后服务端先发 `welcome`。客户端消息（JSON，单帧）：
+
+- `{"type":"join","name":"...","model":"..."}` → 成功回 `queued`；已在队列/对局报 `error`（`already_joined` / `match_in_progress`）；名字非法报 `error`（`invalid_name`）；队列满报 `error`（`queue_full`）。
+- `{"type":"act","throttle":0,"turn":0,"turret":90,"fire":false,"ttlMs":1500}` → 服务端立即回应当前状态（`state` / `countdown` / `match_end` / `queued` / `idle` / `error`）；非法指令返回 `error`（`invalid_command`）且不影响失联计时。
+- `{"type":"observe"}` → 立即回应当前状态（同 act 的响应类型集合）。
+- `{"type":"leave"}` → 退出队列或本局判负（`leave`），回 `idle`。
+
+服务端主动消息：
+
+```json
+// 连接即发
+{"type":"welcome","rulesVersion":"1.0"}
+// join 成功（座位/颜色在入队时分配）
+{"type":"queued","name":"Claude","model":"claude","color":"#63d8ff","position":1,"queueSize":2}
+// 开局（手动开始后立即发，3 秒倒计时）
+{"type":"match_started","matchId":"m_xxx","seat":0,"name":"Claude","model":"claude","color":"#63d8ff","rulesVersion":"1.0","seed":123,"startsInMs":3000,"walls":[{"x":60,"y":120,"w":60,"h":60,"type":"brick","hp":2}],"spawn":{"x":90,"y":90,"hullDeg":45,"turretDeg":45},"players":[{"seat":0,"name":"Claude","model":"claude","color":"#63d8ff"}]}
+// 对局中 15Hz（每 2 tick）
+{"type":"state","tick":12,"phase":"playing","remainingMs":89600,"rulesVersion":"1.0","me":{"seat":0,"name":"Claude","model":"claude","color":"#63d8ff","x":90,"y":90,"hullDeg":45,"turretDeg":60,"speed":120,"hp":3,"cooldownMs":250,"alive":true,"forfeited":false,"kills":0,"damage":0},"tanks":[/* 除自己外的 TankState 数组 */],"bullets":[{"id":1,"owner":0,"x":340,"y":260,"vx":367.7,"vy":-203.0,"bouncesLeft":4,"distanceLeftPx":1100,"bounced":false}],"wallsVersion":0,"walls":[...],"events":[{"seq":1,"tick":10,"type":"hit","target":1,"by":0,"hp":2}]}
+// 结束
+{"type":"match_end","matchId":"m_xxx","reason":"last_alive|timeout|forfeit","durationMs":12345,"ranking":[{"rank":1,"seat":0,"name":"Claude","model":"claude","color":"#63d8ff","alive":true,"hp":3,"kills":1,"damage":3,"survivedMs":12345,"forfeited":false,"deathTick":null}]}
+// 取消（倒计时 <2 人 / 全员判负）
+{"type":"match_canceled","reason":"not_enough_players|all_forfeited"}
+{"type":"idle","message":"..."}
+{"type":"error","code":"...","message":"..."}
+```
+
+- `state.walls`：仅当该会话尚未收到当前 `wallsVersion` 的墙时附带（`match_started` 已带 wallsVersion 0 的墙，使 `lastWallsVersion=0`；之后版本变化的下一条 state 附带完整 `walls`）。
+- `events`：含 `seq` 字段（服务端全局自增），为该会话**自上次下发以来**的新事件；`match_started` 之前的旧事件不发给新对局。
+- 断线：服务端移除队列项；若在对局中 → `forfeitSeat(seat,"disconnect")` 并结束判定。
+- 断线/leave 后 WS 仍可再次 `join`。
+- 队列颜色：从 12 色盘（如 `#63d8ff,#ffb347,#b388ff,#7dff8a,#ff6b9d,#ffe066,#ff8a5c,#5ce1e6,#c4a1ff,#9dff6b,#ff7ad9,#ffffff`）按入队顺序取用。
+- 名字清洗：trim、去控制字符；长度 1–16（UTF-16 码元或码点均可，保持稳定）；`model` 默认 `""`，clamp 24 字符；重名在当前等待队列 + 当前对局内追加 `-2`/`-3`? 最终统一用 `#2` 并截断至 16。
+
+### 2.3 MCP：`/mcp`（Streamable HTTP，每客户端会话独立）
+
+- 会话身份用 SDK 的 session（工具处理器闭包捕获会话 key，无需传 token）。
+- 工具（`McpServer.registerTool`；结果用 `{content:[{type:"text", text: JSON.stringify(payload)}]}` 返回）：
+  - `tank_join` 参数 `{name: string, model?: string}` → 返回 `queued` 同结构 JSON。
+  - `tank_rules` 无参数 → 规则 JSON。
+  - `tank_act` 参数 `{throttle:number, turn:number, turret:number, fire:boolean, ttlMs?:number}` → 返回与 WS act 响应相同（`state`/`countdown`/`match_end`/`queued`/`idle`/`error`）。
+  - `tank_observe` 无参数 → 同 observe 响应。
+  - `tank_leave` 无参数 → `{type:"idle"}`。
+- MCP 无服务端推送：`match_started` / 新事件 / `match_end` 在下次 `tank_act`/`tank_observe` 返回；若对局结束时该 agent 还没收到 `match_started` 之后的任何响应，则响应应为 `match_started`（带原始 `startsInMs:3000` 仍可）+ 当前状态/结果；实现上可简化为：每次工具调用返回“该会话自上次响应以来的状态机消息”：`match_started`（一次性）、`state`（若 playing）、`match_end`（若已结束/刚结束）。若已进入 playing，`tank_act` 返回 `state` 对象本身（含 `me/tanks/bullets/events`）；保证 AI 总能拿到 `phase/remainingMs`。
+- 简化实现约束：MCP 会话在会话关闭或 60s 无请求时回收（队列中/对局中也适用：60s 无工具调用 → 若在队列移除，若在对局中判负 `disconnect` 并关闭传输）。WS 连接不按空闲时间回收。
+
+### 2.4 观战 WebSocket：`/ws/spectate`
+
+客户端 → 服务端：`{"type":"start"}`（同 POST /api/start；失败回 `error` `code` 同 HTTP）；`{"type":"observe"}` 可回当前 `lobby`（可选）。
+
+服务端 → 客户端：
+
+```json
+{"type":"lobby","queue":[{"name":"Claude","model":"claude","color":"#63d8ff","waitMs":1200}],"size":2,"canStart":true,"active":null}
+{"type":"lobby","queue":[],"size":0,"canStart":false,"active":{"matchId":"m_xxx","phase":"countdown|playing"}}
+{"type":"match_started","matchId":"m_xxx","seed":123,"players":[{"seat":0,"name":"Claude","model":"claude","color":"#63d8ff"}],"walls":[{"x":60,"y":120,"w":60,"h":60,"type":"brick","hp":2}],"spawns":[{"seat":0,"x":90,"y":90,"hullDeg":45,"turretDeg":45}],"startsInMs":3000}
+{"type":"spectate_state","matchId":"m_xxx","tick":12,"phase":"playing","remainingMs":89600,"tanks":[{"seat":0,"name":"Claude","model":"claude","color":"#63d8ff","x":90,"y":90,"hullDeg":45,"turretDeg":60,"speed":120,"hp":3,"cooldownMs":250,"alive":true,"forfeited":false,"kills":0,"damage":0}],"bullets":[{"id":1,"owner":0,"x":340,"y":260,"vx":367.7,"vy":-203.0,"bouncesLeft":4,"distanceLeftPx":1100,"bounced":false}],"wallsVersion":0,"walls":[...],"events":[{"seq":1,"tick":10,"type":"hit","target":1,"by":0,"hp":2}]}
+{"type":"match_end","matchId":"m_xxx","reason":"last_alive|timeout|forfeit","durationMs":12345,"ranking":[...]}
+{"type":"match_canceled","matchId":"m_xxx","reason":"not_enough_players|all_forfeited"}
+{"type":"error","code":"...","message":"..."}
+```
+
+- `lobby`：入队/离开/开始/结束时向所有旁观者广播；新旁观者连接即收到当前 `lobby`。
+- 新旁观者连接时若进行中对局：先发 `lobby`，若 countdown/playing 再发 `match_started`（含当前真实现场数据）与最新 `spectate_state`；若最近 15s 内有 `match_end` 再补发该 `match_end`。`spectate_state.walls` 同 agent 规则（每连接跟踪 `lastWallsVersion`；可对内每个旁观连接各自跟踪）。
+- `spectate_state` 每 2 tick 广播一次；`events` 为该连接自上次以来新事件（含 seq）。
+- 任何旁观者点击开始即尝试开局；关闭/失败错误不影响连接。
+
+### 2.5 服务端状态机（实现约束）
+
+- 队列项：`sessionKey, name, model, color, joinedAt, ws?`；**开始前**若 WS 断连/leave 立即移出并广播 `lobby`。
+- 手动开始：`POST /api/start` 或 spectator WS `{"type":"start"}` → 仅当 `!activeMatch && queue.length >= 2` 成功；锁定当前队列**全部**成员（2–12）；`seed` 随机 uint32；用 `seed` 的 FNV 哈希决定 seat→出生点映射（`spawnIndexOfSeat = (fnv1a32(`${seed}:${seat}:spawn`) % N + ... )` 需为双射：将 seats 按 `hash(seed:seat)` 排序后依次分配出生点序号 0..N−1 即可）；构造 `Simulation`（players 按 seat）；进入 countdown 3s（用时间戳或 tick 定时器），期间可预发命令直接 `sim.applyCommand`；倒计时结束进入 playing，30Hz `sim.step()`；每 2 tick 推送状态；对局结束（`sim.step().ended` 或 forfeit 后 `getEnd()`）按 reason 发 `match_end`/`match_canceled`，把参与者会话置 idle 并丢弃 pending result（结果对象保留 15s 供新旁观者；同时立即广播），清理 activeMatch；**不自动续队**。
+- 倒计时期间参赛者离开/断开：从该场移除并 `sim.forfeitSeat(seat,"disconnect")`；若剩余非判负者人数 <2（用 `sim.getEnd()` 判断）→ 取消本场：发 `match_canceled{reason:"not_enough_players"}`，把仍在线且未判负的参赛者按原入队顺序追加到等待队列末尾（广播 lobby 与 queued 给 WS；MCP 在下次调用返回 `queued`）。若 ≥2 → 继续倒计时（场上出现已判负坦克，按规则结束判定会自然处理；但取消条件仅看未判负人数）。
+- 对局中 WS 断开/leave → `sim.forfeitSeat`；随后若 `sim.getEnd().ended` → 立即结束本场并广播/通知，否则继续 tick。
+- 模拟循环：`setInterval` 30Hz（可用 `setTimeout` 递归补偿，避免漂移；简单 `setInterval` 即可）。测试时可注入 `start()` 后等待真实时间（倒计时 3s、局 90s 对测试太慢）：测试可通过 `POST /api/start` 正常开始但需等 3s；可接受（e2e 测试等待 3-4s）。也可以提供仅测试用环境变量 `TANK_FAST=1` 将倒计时/判负/局时缩短？**不要改变规则**；e2e 测试就直接等 3s 倒计时、并让智能体把对手打死（几秒内），不必等 90s。禁用任何跳过倒计时的接口。
+- 内存回收：结果保留 15s（`setTimeout` clear）；MCP 空闲 60s 回收；空闲 WS 会话保留（可再次 join）；无 DB、无文件写入。
+- 启动日志：打印 Local 与 LAN 地址（遍历 `os.networkInterfaces()` 的 IPv4 非内部地址）+ MCP URL + 观战 URL。`/api/rules` 与 `RULES` 常量为准。
+
+## 3. 观战页（`web/**`）
+
+- 纯静态：`web/index.html`、`web/style.css`、`web/app.js`（可拆多个 js 模块）；无构建、无外部依赖/CDN/字体/图片；全部用 CSS/Canvas 程序化绘制。
+- 连接 `ws(s)://location.host/ws/spectate`；处理第 2.4 节所有消息；断线自动重连并清空对局画面回大厅。
+- 视觉方向：**暗色霓虹街机**，精致、有动效；大厅/等待队列卡片/开始按钮、倒计时亮相、实时对战、结算页；60fps 插值（15Hz 快照缓冲，子弹按 vx/vy 外推）；程序化绘制坦克、炮塔、履带印、子弹拖尾、反弹火花、砖墙裂纹/碎块、受击闪白、爆炸粒子、震屏、击杀播报、HP/冷却、名字+模型标签、WebAudio 合成音效 + 静音开关。
+- 除 `开始对战` 与静音外不做过多的设置项。窄屏可用。
+
+## 4. 接入物料与运维（其余 agent 文件）
+
+- `agents/ws_agent.mjs`（Node 24 原生 WebSocket，无第三方依赖）与 `agents/python_ws_agent.py`（`websockets` 依赖）：按第 2.2 节协议完成 join → 等待开局 → 循环 act（简单瞄准/移动/开火启发式）→ 打印 match_end。支持环境变量 `TANK_WS`、`AGENT_NAME`、`AGENT_MODEL`，默认 `ws://127.0.0.1:3000/ws`、`NodeBot`/`PyBot`。
+- `docs/PROMPT.md`：可直接粘给 Claude Code/Codex 的中文接入 Prompt（MCP 工具流程、指令字段、TTL 建议、15s 失联规则、简单战术建议、结束后再打重新 join）。
+- `agents/README.md`：如何用 MCP 配置 Claude Code/Codex/Cursor（URL `http://<host>:3000/mcp`）与运行样例。
+- `Dockerfile`（node:24-slim；`npm ci --omit=dev`；复制 `src web agents docs package*.json`；EXPOSE 3000；CMD `node src/server/index.ts`）、`docker-compose.yml`（build . ports 3000:3000）。
+- `.github/workflows/ci.yml`：Node 24，`npm ci`、`npm run typecheck`、`npm test`。
+- README 增加 Quick Start、MCP 配置、样例运行、Docker、目录结构。
+
+## 5. 约定
+
+- 所有 agent 不得修改 `src/rules.ts`、`src/types.ts`、`docs/PRD.md`、`docs/RULES.md`、`docs/ENGINEERING.md`；发现契约问题在结果中列出，由主控修改。
+- 不得 `git commit/push`（worktree 自动提交除外，由系统处理）。
+- 验证：`npm run typecheck`、对应测试；退出码为准。Node 24 原生 TS 需要相对导入带 `.ts` 扩展名。
