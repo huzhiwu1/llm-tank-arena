@@ -37,6 +37,7 @@ export interface Session {
   /** 本轮 round_end 是否已送达（MCP 延迟下发用；WS 在推送时直接标记） */
   lastRoundDelivered: number;
   lastPlanAt?: number;
+  recentPlanGapsMs?: number[];
 }
 
 interface SeqEvent extends Record<string, unknown> {
@@ -93,6 +94,10 @@ interface ActiveMatch {
   nextSim?: Simulation;
   nextSeed?: number;
   lingers: Map<number, PlanStep>;
+  evadeReadyAt: Map<number, number>;
+  coverageTicks: Map<number, number>;
+  playingTicks: number;
+  planLatencyMs: Map<number, number[]>;
   roundStartedAt: number;
   startedAt: number;
   lastTickAt: number;
@@ -441,8 +446,15 @@ export class Manager {
     const planNow = Date.now();
     const gapMs = Math.max(0, planNow - (s.lastPlanAt ?? match.roundStartedAt ?? match.startedAt));
     s.lastPlanAt = planNow;
+    const recentGaps = s.recentPlanGapsMs ?? [];
+    if (gapMs > 0) { recentGaps.push(Math.round(gapMs)); if (recentGaps.length > 2) recentGaps.shift(); }
+    s.recentPlanGapsMs = recentGaps;
+    const gapsBySeat = match.planLatencyMs.get(seat) ?? [];
+    gapsBySeat.push(Math.round(gapMs));
+    match.planLatencyMs.set(seat, gapsBySeat);
+    const maxRecentGap = Math.max(gapMs, ...recentGaps);
     ack.yourLastPlanGapMs = Math.round(gapMs);
-    ack.suggestedPlanMs = clampNum(Math.round(gapMs * 1.25 + 2000), 8000, RULES.plan.totalMaxMs);
+    ack.suggestedPlanMs = clampNum(Math.round(maxRecentGap * 1.3 + 2000), 8000, RULES.plan.totalMaxMs);
     const remainingRoundMs = interPlan ? Math.round(this.roundMs) : Math.max(0, Math.round(match.sim.roundMs - match.sim.tick * TICK_MS));
     ack.remainingRoundMs = remainingRoundMs;
     if (interPlan) ack.preparedForNextRound = true;
@@ -683,7 +695,7 @@ export class Manager {
       round: 1, totalRounds: RULES.maxRounds, phase: "preparing",
       readySeats: new Set(), readyDeadlineAt: Date.now() + RULES.readyTimeoutMs,
       countdownEndsAt: 0, intermissionEndsAt: 0, intermissionMinEndsAt: 0, intermissionDeadline: 0, lastIntermissionBroadcastAt: 0,
-      lingers: new Map(), roundStartedAt: Date.now(),
+      lingers: new Map(), evadeReadyAt: new Map(), coverageTicks: new Map(), playingTicks: 0, planLatencyMs: new Map(), roundStartedAt: Date.now(),
       startedAt: Date.now(), lastTickAt: Date.now(),
       events: [], nextEventSeq: 1, ended: false, plans: new Map(), totals,
       forfeitedSeats: new Set(), roundResults: [], playingDurationMs: 0,
@@ -756,6 +768,7 @@ export class Manager {
     match.nextSim = undefined;
     match.nextSeed = undefined;
     match.lingers.clear();
+    match.evadeReadyAt = new Map();
     // 局间预交的计划直接在新局 tick0 生效
     for (const [seat, plan] of match.plans) {
       const first = plan.steps[plan.index];
@@ -799,6 +812,13 @@ export class Manager {
     // playing：先推进计划步，再推进 30Hz 世界，再扣减计划 tick。
     this.advancePlans(match);
     this.updateReactivePlans(match);
+    // 计划覆盖率统计：该 tick 是否有有效计划或 linger 守势
+    match.playingTicks += 1;
+    for (const seat of this.activeSeatsOf(match)) {
+      if (match.plans.has(seat) || match.lingers.has(seat)) {
+        match.coverageTicks.set(seat, (match.coverageTicks.get(seat) ?? 0) + 1);
+      }
+    }
     const result = match.sim.step();
     match.lastTickAt = Date.now();
     this.addEvents(match, result.events);
@@ -909,8 +929,16 @@ export class Manager {
     let throttle = step.throttle;
     let turn = step.turn;
     if (step.evade) {
-      const ev = this.evadeMovement(match, s, me);
-      if (ev) { throttle = ev.throttle; turn = ev.turn; }
+      const readyTick = match.evadeReadyAt.get(seat) ?? 0;
+      if (match.sim.tick >= readyTick) {
+        const ev = this.evadeMovement(match, s, me);
+        if (ev) {
+          throttle = ev.throttle;
+          turn = ev.turn;
+          const cdTicks = Math.max(1, Math.round((RULES.plan.evadeCooldownMs / 1000) * RULES.tickHz));
+          match.evadeReadyAt.set(seat, match.sim.tick + cdTicks);
+        }
+      }
     }
     this.applyStepCommand(match, seat, { ...step, throttle, turn, turret: Math.round(bearing * 10) / 10, fire }, Math.max(1, stepTicks(step)));
   }
@@ -1121,6 +1149,12 @@ export class Manager {
     if (snap.walls) s.lastWallsVersion = snap.wallsVersion;
     const now = Date.now();
     const elapsedMs = Math.max(0, Math.round(snap.tick * TICK_MS));
+    const dodgeReadyTick = match.evadeReadyAt.get(seat) ?? 0;
+    const dodgeReadyInMs = Math.max(0, Math.round((dodgeReadyTick - snap.tick) * TICK_MS));
+    const seatGaps = match.planLatencyMs.get(seat) ?? [];
+    const avgPlanLatencyMs = seatGaps.length ? Math.round(seatGaps.reduce((a, b) => a + b, 0) / seatGaps.length) : null;
+    const planCoveragePct = match.playingTicks > 0 ? Math.round(((match.coverageTicks.get(seat) ?? 0) / match.playingTicks) * 100) : 0;
+    const meOut = { ...me, plan: this.planSummary(match, seat), dodgeReadyInMs, planCoveragePct, avgPlanLatencyMs };
     const msg: Record<string, unknown> = {
       type: "state",
       tick: snap.tick,
@@ -1149,7 +1183,7 @@ export class Manager {
         planQueueMaxMs: RULES.plan.queueMaxMs,
       },
       rulesVersion: RULES_VERSION,
-      me: { ...me, plan: this.planSummary(match, seat) },
+      me: meOut,
       tanks,
       bullets: snap.bullets,
       scores: this.buildScores(match),
@@ -1343,7 +1377,7 @@ export class Manager {
       objective:
         `三局制（每局 ${Math.round(this.roundMs / 1000)} 秒，中间 ${Math.round(this.intermissionMs / 1000)} 秒休息换新地图/新出生点）：每局名次积分 = 参赛人数 − 名次（如 2 人局 1/0 分，4 人局 3/2/1/0 分）；三局总积分最高者胜，同分依次比总击杀、总伤害、种子哈希；单局超时存活者名次依次比击杀→对他人伤害→剩余 HP→种子哈希（主动交战优先于无伤躲藏）。每局全部坦克 HP 重置为 3、开局无冷却。`, 
       plan:
-        "每轮写一份 25–42s 限时计划覆盖你的下一次思考（单次最多 16 步、总时长≤45000ms；append 待执行≤32 步/≤90000ms；reaction 1–2 步/≤2000ms 立即打断）。tank_plan({reaction?, steps?, note?, mode?, round?, seed?})；强烈建议带 round/seed，换图后旧计划会被 stale_plan 拒绝。默认 replace 覆盖旧计划（回执 discardedRemainingMs）；想接在旧计划后用 mode:'append'（回执 startsInMs）。步骤字段 throttle/turn/durationMs + turret 或 track:seat（30Hz 跟踪，lead 默认 true 弹道提前量）+ fire:true/false/'los'（有清晰≤720px 弹道才开火）+ evade:true（检测来袭子弹横向闪避）；移动/目标/切换均由你写。建议末尾放 8s track+fire:'los' 兜底步避免到期空转；计划结束自动安全停火但不判负。",
+        "每轮写一份 30–60s 限时计划（更慢客户端可到 90s）覆盖你的下一次思考（单次最多 24 步、总时长≤90000ms；append 待执行≤48 步/≤180000ms；reaction 1–2 步/≤2000ms 立即打断）。tank_plan({reaction?, steps?, note?, mode?, round?, seed?})；强烈建议带 round/seed，换图后旧计划会被 stale_plan 拒绝。默认 replace 覆盖旧计划（回执 discardedRemainingMs）；想接在旧计划后用 mode:'append'（回执 startsInMs）。步骤字段 throttle/turn/durationMs + turret 或 track:seat（30Hz 跟踪，lead 默认 true 弹道提前量）+ fire:true/false/'los'（有清晰≤720px 弹道才开火）+ evade:true（检测来袭子弹横向闪避，触发后冷却 2000ms，state.me.dodgeReadyInMs 可见；不能无限连闪）；移动/目标/切换均由你写。建议末尾放 8s track+fire:'los' 兜底步（Linger 会保留 reactive 守势）避免到期空转；计划结束自动安全停火但不判负。",
       controls:
         "每步字段：throttle -1..1（前进 150 / 倒车 90 px/s，加速度 300）；turn -1..1（车体角速度 ±180°/s；正值顺时针增加 hullDeg，负值逆时针）；turret 0..360 绝对目标角（提供 track 时可省略）；可写 track:<seat> 让服务端 30Hz 持续把炮塔指向该对手（lead 默认 true 自动算 180px/s 弹道提前量），fire 可为 true/false/'los'（'los' 仅当跟踪目标有清晰弹道且距离≤720 时开火）；turret 0..360 绝对目标角（0°=右，顺时针，90°=下；炮塔 360°/s 最短弧）；fire 可为 true/false/'los'（'los' 仅当 track 目标有清晰弹道且距离≤720px 时开火）；evade:true 可在该步检测来袭子弹并自动横移闪避（仍由模型决定是否启用）；冷却 1500ms，按住会按冷却连发；移动/转向中可开火。",
       rules:
@@ -1616,6 +1650,15 @@ export class Manager {
       forfeitedSeats: [...match.forfeitedSeats],
       rounds: match.roundResults,
       ranking,
+      metrics: match.players.map((p) => {
+        const gaps = match.planLatencyMs.get(p.seat) ?? [];
+        return {
+          seat: p.seat, name: p.name,
+          planCoveragePct: match.playingTicks > 0 ? Math.round(((match.coverageTicks.get(p.seat) ?? 0) / match.playingTicks) * 100) : 0,
+          avgPlanLatencyMs: gaps.length ? Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length) : null,
+          plansSubmitted: gaps.length,
+        };
+      }),
     };
     for (let seat = 0; seat < match.seatKeys.length; seat++) {
       const s = this.sessions.get(match.seatKeys[seat]!);

@@ -98,9 +98,9 @@ function assertReadyCheck(msg: AnyMsg, total = 2): void {
   assert.equal(msg.rules.maxRounds, 3);
   assert.equal(msg.rules.intermissionMs, 220); // test env override
   assert.equal(msg.rules.roundMs, 1600);
-  assert.equal(msg.rules.plan.totalMaxMs, 45000);
-  assert.equal(msg.rules.plan.queueMaxMs, 90000);
-  assert.equal(msg.rules.plan.queueMaxSteps, 32);
+  assert.equal(msg.rules.plan.totalMaxMs, 90000);
+  assert.equal(msg.rules.plan.queueMaxMs, 180000);
+  assert.equal(msg.rules.plan.queueMaxSteps, 48);
   assert.equal(msg.rules.plan.reactionMaxMs, 2000);
   assert.equal(msg.rules.bullet.speed, 180);
   assert.equal(msg.rules.bullet.maxDistancePx, 720);
@@ -157,9 +157,9 @@ test("WS full 3-round match: ready → plan replace/append/reaction → round_en
   assert.equal(rules.maxRounds, 3);
   assert.equal(rules.plan.reactionMaxSteps, 2);
   assert.equal(rules.plan.stepMaxMs, 8000);
-  assert.equal(rules.plan.totalMaxMs, 45000);
-  assert.equal(rules.plan.queueMaxSteps, 32);
-  assert.equal(rules.plan.queueMaxMs, 90000);
+  assert.equal(rules.plan.totalMaxMs, 90000);
+  assert.equal(rules.plan.queueMaxSteps, 48);
+  assert.equal(rules.plan.queueMaxMs, 180000);
   assert.equal(rules.bullet.speed, 180);
 
   const health = (await (await fetch(`${base}/healthz`)).json()) as AnyMsg;
@@ -245,7 +245,7 @@ test("WS full 3-round match: ready → plan replace/append/reaction → round_en
   assert.equal(badPlan.code, "invalid_plan");
 
   // invalid plan: submit over max duration
-  a.ws.send({ type: "plan", steps: Array.from({ length: 6 }, () => ({ ...sampleStep, durationMs: 8000 })) });
+  a.ws.send({ type: "plan", steps: Array.from({ length: 12 }, () => ({ ...sampleStep, durationMs: 8000 })) });
   const tooLong = await a.ws.next((m) => m.type === "error");
   assert.equal(tooLong.code, "plan_too_long");
 
@@ -416,8 +416,8 @@ test("MCP smoke: playbook/rules/tank_plan reaction+append, 3-round result delive
   };
   const rules = parse(await client.callTool({ name: "tank_rules", arguments: {} }));
   assert.equal(rules.rulesVersion, "1.3");
-  assert.equal(rules.plan.totalMaxMs, 45000);
-  assert.equal(rules.plan.queueMaxMs, 90000);
+  assert.equal(rules.plan.totalMaxMs, 90000);
+  assert.equal(rules.plan.queueMaxMs, 180000);
   assert.equal(rules.maxRounds, 3);
   assert.ok(String(rules.playbook).includes("tank_plan"));
   assert.ok(String(rules.playbook).includes("reaction"));
