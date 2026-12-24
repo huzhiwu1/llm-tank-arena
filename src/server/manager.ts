@@ -1122,7 +1122,7 @@ export class Manager {
     let fire = step.fire === "los" ? visible : step.fire;
     if (fire === true && step.avoidSelfHit) {
       const aimDeg = this.slewTurretDeg(me, bearing);
-      if (bulletSelfDanger(me, aimDeg, match.sim.walls)) fire = false;
+      if (bulletSelfDanger(me, aimDeg, match.sim.walls)) { fire = false; this.auditAdd(match, seat, "selfHitAvoided"); }
     }
     let throttle = step.throttle;
     let turn = step.turn;
@@ -1163,16 +1163,20 @@ export class Manager {
     return match.players.map((p) => ({ seat: p.seat, name: p.name, ...(match.audit.get(p.seat) ?? {}) }));
   }
 
+  private makeLinger(last: PlanStep): PlanStep {
+    return {
+      durationMs: 1000, throttle: 0, turn: 0, turret: last.turret, fire: last.fire === "los" ? "los" : false,
+      ...(last.trackSeat !== undefined ? { trackSeat: last.trackSeat, lead: last.lead } : {}),
+      ...(last.evade ? { evade: true } : {}),
+      ...(last.avoidSelfHit !== undefined ? { avoidSelfHit: last.avoidSelfHit } : {}),
+    };
+  }
+
   private completeStrategyPlan(match: ActiveMatch, seat: number, plan: PlanState, snap: SimSnapshot): void {
     const last = plan.steps[Math.min(plan.index, plan.steps.length - 1)];
     match.plans.delete(seat);
     if (last && this.hasReactiveFields(last)) {
-      match.lingers.set(seat, {
-        durationMs: 1000, throttle: 0, turn: 0, turret: last.turret, fire: last.fire === "los" ? "los" : false,
-        ...(last.trackSeat !== undefined ? { trackSeat: last.trackSeat, lead: last.lead } : {}),
-        ...(last.evade ? { evade: true } : {}),
-        ...(last.avoidSelfHit ? { avoidSelfHit: true } : {}),
-      });
+      match.lingers.set(seat, this.makeLinger(last));
     } else {
       match.lingers.delete(seat);
       this.stopSeat(match, seat, last?.turret ?? 0);
@@ -1214,7 +1218,7 @@ export class Manager {
     return best?.seat;
   }
 
-  private computeAim(step: PlanStep, me: TankState, snap: SimSnapshot, walls: Wall[]): { bearing: number; visible: boolean; hasTarget: boolean } {
+  private computeAim(step: PlanStep, me: TankState, snap: SimSnapshot, walls: Wall[], keepBearing = false): { bearing: number; visible: boolean; hasTarget: boolean } {
     let bearing = me.command?.turretTargetDeg ?? me.turretDeg;
     let visible = false;
     let hasTarget = false;
@@ -1240,7 +1244,7 @@ export class Manager {
         for (const w of walls) if (segmentHitsWall(me.x, me.y, target.x, target.y, w, RULES.bullet.radius + 2)) { blocked = true; break; }
         visible = !blocked && dist <= RULES.bullet.maxDistancePx - 8 && dist >= 40;
       }
-    } else {
+    } else if (!keepBearing) {
       bearing = step.turret;
     }
     return { bearing, visible, hasTarget };
@@ -1288,8 +1292,9 @@ export class Manager {
       }
     }
     const resolvedTrack = this.resolveTrackSeat(match, seat, step.trackSeat, snap);
+    const dynamicUnresolved = typeof step.trackSeat === "string" && resolvedTrack === undefined;
     const stepForAim: PlanStep = typeof step.trackSeat === "string" ? { ...step, trackSeat: resolvedTrack } : step;
-    const aim = this.computeAim(stepForAim, me, snap, walls);
+    const aim = this.computeAim(stepForAim, me, snap, walls, dynamicUnresolved);
     let fire: boolean | "los" = step.fire;
     if (fire === "los") {
       fire = aim.visible;
@@ -1438,13 +1443,8 @@ export class Manager {
         const last = plan.steps[plan.index];
         match.plans.delete(seat);
         if (last && this.hasReactiveFields(last)) {
-          // Linger：计划到期后不要变木头，保留最后一步的跟瞄/见射界开火/闪避姿态（移动归零）
-          match.lingers.set(seat, {
-            durationMs: 1000, throttle: 0, turn: 0, turret: last.turret, fire: last.fire,
-            ...(last.trackSeat !== undefined ? { trackSeat: last.trackSeat, lead: last.lead } : {}),
-            ...(last.evade ? { evade: true } : {}),
-            ...(last.avoidSelfHit ? { avoidSelfHit: true } : {}),
-          });
+          // Linger：统一由 makeLinger 生成（仅保留 track/fire:"los"/evade 守势；不延续 fire:true）
+          match.lingers.set(seat, this.makeLinger(last));
         } else {
           match.lingers.delete(seat);
           this.stopSeat(match, seat, last?.turret ?? 0);

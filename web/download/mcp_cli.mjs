@@ -376,7 +376,11 @@ async function main() {
         if (hit) { console.log(JSON.stringify(msg)); return; }
         await new Promise((r) => setTimeout(r, intervalMs));
       }
-      console.log(JSON.stringify(lastMsg ?? { type: "timeout", message: "wait timed out before any response" }));
+      {
+        const last = lastMsg ? { ...lastMsg } : { type: "timeout", message: "wait timed out before any response" };
+        if (last.type !== "round_end" && last.type !== "match_end" && last.type !== "match_canceled" && last.type !== "error") last.waitTimeout = true;
+        console.log(JSON.stringify(last));
+      }
       process.exitCode = 124;
       return;
     }
