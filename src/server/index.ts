@@ -272,6 +272,7 @@ function registerMcpTools(server: McpServer, agentKey: string): void {
               lead: z.boolean().optional().describe("with track: compute 180px/s intercept lead (default true)"),
               fire: z.union([z.boolean(), z.literal("los")]).optional().describe("true/false (default false), or 'los' = fire only while tracked target is visible and <=720px (requires track)"),
               evade: z.boolean().optional().describe("if true: checks incoming bullets within 1.2s at 30Hz and sidesteps perpendicular; triggers at most once per 2000ms"),
+              avoidSelfHit: z.boolean().optional().describe("v1.4.2: if true, suppress firing whenever current aim ray could bounce back and hit self"),
               action: z.object({
                 type: z.enum(["hold", "goto", "orbit"]),
                 x: z.number().optional(), y: z.number().optional(), arriveRadius: z.number().optional(),
@@ -290,7 +291,7 @@ function registerMcpTools(server: McpServer, agentKey: string): void {
           action: z.object({ type: z.enum(["hold", "goto", "orbit"]), x: z.number().optional(), y: z.number().optional(), arriveRadius: z.number().optional(), seat: z.number().int().optional(), radiusPx: z.number().optional(), dir: z.union([z.literal(1), z.literal(-1)]).optional() }).optional(),
           throttle: z.number().optional(), turn: z.number().optional(), turret: z.number().optional(),
           track: z.number().int().optional(), lead: z.boolean().optional(),
-          fire: z.union([z.boolean(), z.literal("los")]).optional(), evade: z.boolean().optional(),
+          fire: z.union([z.boolean(), z.literal("los")]).optional(), evade: z.boolean().optional(), avoidSelfHit: z.boolean().optional(),
         })).optional().describe("v1.4 declarative reactions (<=4): priority onBullet > onHit > onNoLOS; overlay pauses step clock then resumes; not allowed with mode=append"),
         note: z.string().optional().describe("self-reported intent/plan label, <=80 chars (display only)"),
         round: z.number().optional().describe("plan was built for this round (from state.round); server rejects stale_plan if round changed (new map/spawns)"),

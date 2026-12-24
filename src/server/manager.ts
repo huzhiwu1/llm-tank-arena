@@ -7,7 +7,7 @@ import { networkInterfaces } from "node:os";
 import { RULES, RULES_VERSION, STATE_EVERY_TICKS, TICK_MS } from "../rules.ts";
 import type { EndReason, PlayerInfo, RankingEntry, SimEvent, SimSnapshot, TankState, Wall } from "../types.ts";
 import { Simulation, fnv1a32 } from "../sim/index.ts";
-import { parseCondition, evalCondition, parseAction, actionSteer, losClear, segmentHitsWall, type StrategyAction, type Cond, type StrategyCtx } from "./strategy.ts";
+import { parseCondition, evalCondition, parseAction, actionSteer, losClear, segmentHitsWall, bulletSelfDanger, findGotoPath, lineClear, type StrategyAction, type Cond, type StrategyCtx } from "./strategy.ts";
 
 export const COLORS = [
   "#63d8ff", "#ffb347", "#b388ff", "#7dff8a", "#ff6b9d", "#ffe066",
@@ -57,6 +57,7 @@ interface PlanStep {
   evade?: boolean;
   action?: StrategyAction;
   until?: StepUntil;
+  avoidSelfHit?: boolean;
 }
 interface PlanRule {
   trigger: "onBullet" | "onHit" | "onNoLOS";
@@ -82,6 +83,10 @@ interface PlanState {
   stuckTicks: number;
   lastX: number;
   lastY: number;
+  lastSelfDanger: boolean;
+  navPath?: Array<{ x: number; y: number }>;
+  navKey?: string;
+  navAtTick?: number;
   untilTriggered: number;
   ruleFires: number;
   planExpired: number;
@@ -457,6 +462,7 @@ export class Manager {
         stuckTicks: 0,
         lastX: match.sim.snapshot().tanks.find((t) => t.seat === seat)?.x ?? 0,
         lastY: match.sim.snapshot().tanks.find((t) => t.seat === seat)?.y ?? 0,
+        lastSelfDanger: false,
         untilTriggered: 0,
         ruleFires: 0,
         planExpired: 0,
@@ -564,6 +570,7 @@ export class Manager {
     if (fireVal === "los" && !hasTrack) return { ok: false, code: "invalid_plan", error: `${label}.fire="los" 需要同时提供 track` };
     if (o.lead !== undefined && typeof o.lead !== "boolean") return { ok: false, code: "invalid_plan", error: `${label}.lead 必须是布尔` };
     if (o.evade !== undefined && typeof o.evade !== "boolean") return { ok: false, code: "invalid_plan", error: `${label}.evade 必须是布尔` };
+    if (o.avoidSelfHit !== undefined && typeof o.avoidSelfHit !== "boolean") return { ok: false, code: "invalid_plan", error: `${label}.avoidSelfHit 必须是布尔` };
     if (typeof o.durationMs !== "number" || !Number.isFinite(o.durationMs)) return { ok: false, code: "invalid_plan", error: `${label}.durationMs 必须是有限数字` };
     const durationMs = Math.round(clampNum(o.durationMs, minStepMs, maxStepMs));
     let until: StepUntil | undefined;
@@ -581,7 +588,7 @@ export class Manager {
     }
     const throttle = clampNum(typeof o.throttle === "number" ? o.throttle : 0, RULES.command.throttle[0], RULES.command.throttle[1]);
     const turn = clampNum(typeof o.turn === "number" ? o.turn : 0, RULES.command.turn[0], RULES.command.turn[1]);
-    return { ok: true, step: { durationMs, throttle, turn, turret, fire: fireVal, ...(hasTrack ? { trackSeat, lead: o.lead !== false } : {}), ...(o.evade === true ? { evade: true } : {}), ...(action ? { action } : {}), ...(until ? { until } : {}) } };
+    return { ok: true, step: { durationMs, throttle, turn, turret, fire: fireVal, ...(hasTrack ? { trackSeat, lead: o.lead !== false } : {}), ...(o.evade === true ? { evade: true } : {}), ...(action ? { action } : {}), ...(until ? { until } : {}), ...(o.avoidSelfHit === true ? { avoidSelfHit: true } : {}) } };
   }
 
   private parsePlan(raw: unknown): { ok: true; steps: PlanStep[]; note: string; totalDurationMs: number; reactionSteps: number; reactionDurationMs: number; rules: PlanRule[] } | { ok: false; code: string; error: string } {
@@ -1167,6 +1174,7 @@ export class Manager {
     plan.ticksRemaining = stepTicks(ns);
     plan.stepStartTick = match.sim.tick;
     plan.stuckTicks = 0;
+    plan.navKey = undefined; plan.navPath = undefined; plan.lastSelfDanger = false;
     const me = snap.tanks.find((t) => t.seat === seat);
     plan.lastX = me?.x ?? 0; plan.lastY = me?.y ?? 0;
     return true;
@@ -1212,7 +1220,23 @@ export class Manager {
     let throttle = step.throttle;
     let turn = step.turn;
     if (!overlay && step.action) {
-      const st = actionSteer(step.action, ctx);
+      let action = step.action;
+      if (action.type === "goto" && action.x !== undefined && action.y !== undefined) {
+        const gx = action.x, gy = action.y, key = `${Math.round(gx)},${Math.round(gy)}`;
+        if (plan.navKey !== key || match.sim.tick - (plan.navAtTick ?? -999) > 15) {
+          plan.navPath = findGotoPath(walls, me.x, me.y, gx, gy) ?? undefined;
+          plan.navKey = key; plan.navAtTick = match.sim.tick;
+        }
+        if (plan.navPath && plan.navPath.length && !lineClear(walls, me.x, me.y, gx, gy, RULES.tank.radius + 3)) {
+          let target = plan.navPath[0]!;
+          for (const pt of plan.navPath) {
+            if (lineClear(walls, me.x, me.y, pt.x, pt.y, RULES.tank.radius + 3)) target = pt; else break;
+          }
+          const isGoal = Math.abs(target.x - gx) < 1 && Math.abs(target.y - gy) < 1;
+          action = { ...action, x: target.x, y: target.y, arriveRadius: isGoal ? action.arriveRadius : 14 };
+        }
+      }
+      const st = actionSteer(action, ctx);
       throttle = st.throttle; turn = st.turn;
     }
     let threatMovement: { throttle: number; turn: number } | null = null;
@@ -1233,7 +1257,13 @@ export class Manager {
       fire = aim.visible;
       if (!aim.visible && aim.hasTarget && !overlay) this.auditAdd(match, seat, "losBlockedMs", Math.round(TICK_MS));
     }
-    const fireBool = fire === true;
+    let fireBool = fire === true;
+    const selfDanger = (fireBool || step.fire === "los" || step.trackSeat !== undefined) ? bulletSelfDanger(me, aim.bearing, walls) : false;
+    plan.lastSelfDanger = selfDanger;
+    if (fireBool && selfDanger && step.avoidSelfHit) {
+      fireBool = false;
+      this.auditAdd(match, seat, "selfHitAvoided");
+    }
     this.applyStepCommand(match, seat, { ...step, throttle, turn, turret: Math.round(aim.bearing * 10) / 10, fire: fireBool }, ticks);
   }
 
@@ -1416,6 +1446,7 @@ export class Manager {
         as.untilRemainingMs = Math.max(0, step.until.timeoutMs - Math.round((match.sim.tick - plan.stepStartTick) * TICK_MS));
       }
       if (step.action) as.stuckTicks = plan.stuckTicks;
+      as.selfDanger = plan.lastSelfDanger;
       actionState = as;
     }
     return {
@@ -1429,6 +1460,7 @@ export class Manager {
       ruleFires: plan.ruleFires,
       untilTriggered: plan.untilTriggered,
       stuckTicks: plan.stuckTicks,
+      selfDanger: plan.lastSelfDanger,
       expiringSoon: plan.overlay ? false : Math.round(rem * TICK_MS) <= 5000,
     };
   }
@@ -1551,7 +1583,10 @@ export class Manager {
     const needWalls = s.lastWallsVersion < match.sim.wallsVersion;
     const snap: SimSnapshot = match.sim.snapshot({ includeWalls: needWalls });
     const me = snap.tanks.find((t) => t.seat === seat)!;
-    const tanks: TankState[] = snap.tanks.filter((t) => t.seat !== seat);
+    const tanks = snap.tanks.filter((t) => t.seat !== seat).map((t) => {
+      const p = match.plans.get(t.seat);
+      return { ...t, hasRules: (p?.rules.length ?? 0) > 0, hasPlan: !!p, planExpiringSoon: !!p && !p.overlay && p.ticksRemaining * TICK_MS <= 5000 };
+    });
     const events = this.eventsSince(s, match);
     if (snap.walls) s.lastWallsVersion = snap.wallsVersion;
     const now = Date.now();

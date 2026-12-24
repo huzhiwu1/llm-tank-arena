@@ -200,3 +200,11 @@
 - **事件长轮询 `tank_wait` / `mcp_cli wait_events`**：`tank_wait({until:["hit_received","hit_dealt","round_end","match_end"], timeoutMs<=45000})`（CLI：`$CLI wait_events --until hit_received,round_end --timeout 45`）——事件真发生就返回最新 state+events，超时返回 state 并带 `waitTimeout:true`；不必盲轮询。
 - **审计**：`state.me.audit` / `round_end.audit` / `match_end.metrics[].audit` 包含：`shotsFired`（真实开火数）、`hitsDealt/hitsTaken/selfHits`、`ruleFires` 及 `ruleFires_onBullet/onHit/onNoLOS`、`untilTriggered` 及 `untilTriggered_<cond>`、`stepsExecuted`、`losBlockedMs`（`fire:"los"` 活跃且有存活跟踪目标但被墙/射程挡住累计毫秒）、`planExpired`（服务端统计，不是模型自报）；`hit` 事件 `selfHit:true` 表示自伤。`state.me.plan` 新增 `actionState{type,distancePx?,radiusNowPx?,untilCond,untilRemainingMs,stuckTicks?}` 及 `ruleFires/untilTriggered/stuckTicks` 便于复盘；`tank_wait` 拿到 round_end/match_end 时不带 `waitTimeout`。
 - 推荐写法：一份 40–80s 计划 = 2–4 个 `goto/orbit` 动作步 + `track+fire:"los"` + 末步 `evade`，每步带 `until`（如 `range_lt:敌:400` 或 `no_los:敌` 或 `hit_received`），顶层 `rules` 放 `onHit` 后撤/反击、`onBullet` 闪避、`onNoLOS` 换位。目标/路线仍由你写，服务端不替你选敌或自动寻路策略。
+
+## v1.4.2 修复（反馈项）
+
+- **防反弹自伤**：步骤可选 `avoidSelfHit:true`（与 `fire:"los"/true` 一起用）——当前瞄准射线的镜面反弹轨迹若会打中自己，则该 tick 不开火，审计 `selfHitAvoided` 递增；`state.me.plan.selfDanger / actionState.selfDanger` 显示当前瞄准是否危险；`fire:"los"` 仍只校验直射 LOS/射程，开火前可自查 selfDanger。
+- **goto 寻路**：`goto` 现在内部用 40px 网格 A*（`findGotoPath`）规划绕墙路径并沿可见路点滑行；无路/卡住（18 tick ≈0.6s）跳步；`state.me.plan.actionState.stuckTicks` 可观测。
+- **计划到期提示**：`state.me.plan.expiringSoon`（剩余 ≤5000ms 且不在 rule 覆盖时为 true）。
+- **对手状态提示**：`state.tanks[]` 新增 `hasRules`（对手是否有声明式规则，不泄露内容）、`hasPlan`、`planExpiringSoon`；`state.me.cooldownMs` 即开火冷却剩余，`<=0` 可开火。
+- **quickOpeningPlan** 第一步改为弯向侧翼，避免对角出生直冲中心墙。

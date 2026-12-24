@@ -182,3 +182,144 @@ export function actionSteer(action: StrategyAction, ctx: StrategyCtx): { throttl
   }
   return { ...st, done: false };
 }
+
+// ---- v1.4.2 self-hit danger ray + lightweight grid A* for goto ----
+export function lineClear(walls: Wall[], ax: number, ay: number, bx: number, by: number, margin = 20): boolean {
+  const dist = Math.hypot(bx - ax, by - ay);
+  const steps = Math.max(1, Math.ceil(dist / 12));
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    if (!pointSafe(walls, ax + (bx - ax) * t, ay + (by - ay) * t, margin)) return false;
+  }
+  return true;
+}
+
+function rayRect(px: number, py: number, dx: number, dy: number, x0: number, y0: number, x1: number, y1: number): number | null {
+  let tmin = -Infinity, tmax = Infinity;
+  if (Math.abs(dx) < 1e-9) { if (px < x0 || px > x1) return null; }
+  else {
+    let t1 = (x0 - px) / dx, t2 = (x1 - px) / dx;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tmin = Math.max(tmin, t1); tmax = Math.min(tmax, t2);
+  }
+  if (Math.abs(dy) < 1e-9) { if (py < y0 || py > y1) return null; }
+  else {
+    let t1 = (y0 - py) / dy, t2 = (y1 - py) / dy;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tmin = Math.max(tmin, t1); tmax = Math.min(tmax, t2);
+  }
+  if (tmax < 0 || tmin > tmax) return null;
+  return tmin > 1e-4 ? tmin : (tmax > 1e-4 ? tmax : null);
+}
+
+/** Ray from tank along bearing with specular bounces; true if a bounced bullet would hit self. */
+export function bulletSelfDanger(me: TankState, bearingDeg: number, walls: Wall[]): boolean {
+  const maxDist = RULES.bullet.maxDistancePx;
+  const maxB = RULES.bullet.maxBounces;
+  const rad = (bearingDeg * Math.PI) / 180;
+  let x = me.x, y = me.y, dx = Math.cos(rad), dy = Math.sin(rad);
+  let traveled = 0, bounces = 0;
+  for (let iter = 0; iter < 12; iter++) {
+    let bestT = Infinity, hitX = false, hitY = false;
+    const bounds: Array<[number, number, number, number]> = [
+      [-1e6, -1e6, 0, RULES.arena.height], [RULES.arena.width, -1e6, RULES.arena.width + 1e6, RULES.arena.height],
+      [-1e6, -1e6, RULES.arena.width, 0], [-1e6, RULES.arena.height, RULES.arena.width, RULES.arena.height + 1e6],
+    ];
+    for (const b of bounds) {
+      const t = rayRect(x, y, dx, dy, b[0], b[1], b[2], b[3]);
+      if (t !== null && t > 1e-4 && t < bestT) { bestT = t; hitX = b[0] === b[2]; hitY = b[1] === b[3]; }
+    }
+    for (const w of walls) {
+      const t = rayRect(x, y, dx, dy, w.x - RULES.bullet.radius, w.y - RULES.bullet.radius, w.x + w.w + RULES.bullet.radius, w.y + w.h + RULES.bullet.radius);
+      if (t !== null && t > 1e-4 && t < bestT) {
+        bestT = t;
+        const hx = x + dx * t, hy = y + dy * t;
+        hitX = Math.abs(hx - (w.x - RULES.bullet.radius)) < 2 || Math.abs(hx - (w.x + w.w + RULES.bullet.radius)) < 2;
+        hitY = Math.abs(hy - (w.y - RULES.bullet.radius)) < 2 || Math.abs(hy - (w.y + w.h + RULES.bullet.radius)) < 2;
+        if (!hitX && !hitY) { hitX = Math.abs(dy) > Math.abs(dx); hitY = !hitX; }
+      }
+    }
+    const seg = Math.min(Number.isFinite(bestT) ? bestT : maxDist - traveled, maxDist - traveled);
+    // check self intersection after at least one bounce (skip initial launch)
+    if (bounces >= 1 && seg > 0) {
+      const rx = me.x - x, ry = me.y - y;
+      const proj = Math.max(0, Math.min(seg, rx * dx + ry * dy));
+      const cx = x + dx * proj, cy = y + dy * proj;
+      if (Math.hypot(me.x - cx, me.y - cy) <= RULES.tank.radius + RULES.bullet.radius + 4) return true;
+    }
+    traveled += seg;
+    if (traveled >= maxDist - 1 || !Number.isFinite(bestT)) return false;
+    x += dx * (seg + 0.1); y += dy * (seg + 0.1);
+    if (hitX) dx = -dx;
+    if (hitY) dy = -dy;
+    bounces += 1;
+    if (bounces > maxB) return false;
+  }
+  return false;
+}
+
+export function findGotoPath(walls: Wall[], sx: number, sy: number, gx: number, gy: number): Array<{ x: number; y: number }> | null {
+  const CELL = 40, W = RULES.arena.width, H = RULES.arena.height;
+  const cols = Math.ceil(W / CELL), rows = Math.ceil(H / CELL);
+  const clear = RULES.tank.radius + 5;
+  const idx = (c: number, r: number) => r * cols + c;
+  const freeCache = new Map<number, boolean>();
+  const isFree = (c: number, r: number): boolean => {
+    if (c < 0 || r < 0 || c >= cols || r >= rows) return false;
+    const k = idx(c, r); let v = freeCache.get(k);
+    if (v === undefined) { v = pointSafe(walls, (c + 0.5) * CELL, (r + 0.5) * CELL, clear); freeCache.set(k, v); }
+    return v;
+  };
+  const nearestFree = (x: number, y: number): [number, number] | null => {
+    const c0 = Math.max(0, Math.min(cols - 1, Math.floor(x / CELL))), r0 = Math.max(0, Math.min(rows - 1, Math.floor(y / CELL)));
+    if (isFree(c0, r0)) return [c0, r0];
+    for (let rad = 1; rad < 10; rad++) {
+      let best: [number, number] | null = null, bd = Infinity;
+      for (let r = r0 - rad; r <= r0 + rad; r++) for (let c = c0 - rad; c <= c0 + rad; c++) {
+        if (!isFree(c, r)) continue;
+        const d = Math.hypot((c + 0.5) * CELL - x, (r + 0.5) * CELL - y);
+        if (d < bd) { bd = d; best = [c, r]; }
+      }
+      if (best) return best;
+    }
+    return null;
+  };
+  const a = nearestFree(sx, sy), b = nearestFree(gx, gy);
+  if (!a || !b) return null;
+  const start = idx(a[0], a[1]), goal = idx(b[0], b[1]);
+  const open: Array<{ i: number; f: number }> = [{ i: start, f: 0 }];
+  const gScore = new Map<number, number>([[start, 0]]);
+  const came = new Map<number, number>();
+  const h = (i: number) => { const c = i % cols, r = (i - c) / cols; return Math.hypot(c - b[0], r - b[1]); };
+  let guard = 0;
+  while (open.length && guard++ < 3000) {
+    let bi = 0; for (let k = 1; k < open.length; k++) if (open[k]!.f < open[bi]!.f) bi = k;
+    const cur = open.splice(bi, 1)[0]!;
+    if (cur.i === goal) break;
+    const c = cur.i % cols, r = (cur.i - c) / cols;
+    const gcur = gScore.get(cur.i) ?? 0;
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      if (!dr && !dc) continue;
+      const nc = c + dc, nr = r + dr;
+      if (!isFree(nc, nr)) continue;
+      if (dr && dc && (!isFree(c + dc, r) || !isFree(c, r + dr))) continue;
+      const ni = idx(nc, nr); const ng = gcur + ((dr && dc) ? 1.414 : 1);
+      if (ng < (gScore.get(ni) ?? Infinity)) { gScore.set(ni, ng); came.set(ni, cur.i); open.push({ i: ni, f: ng + h(ni) }); }
+    }
+  }
+  if (!gScore.has(goal)) return null;
+  const cells: number[] = [];
+  for (let cur: number | undefined = goal; cur !== undefined; cur = came.get(cur)) { cells.push(cur); if (cur === start) break; }
+  cells.reverse();
+  const pts = cells.map((i) => ({ x: ((i % cols) + 0.5) * CELL, y: (Math.floor(i / cols) + 0.5) * CELL }));
+  // smooth: keep only farthest directly line-clear waypoints
+  const out: Array<{ x: number; y: number }> = [];
+  let from = { x: sx, y: sy };
+  for (let k = 0; k < pts.length - 1; k++) {
+    if (k === 0) continue;
+    const nxt = pts[k + 1]!;
+    if (!lineClear(walls, from.x, from.y, nxt.x, nxt.y, RULES.tank.radius + 3)) { out.push(pts[k]!); from = pts[k]!; }
+  }
+  if (pts.length > 1) out.push({ x: gx, y: gy });
+  return out;
+}
