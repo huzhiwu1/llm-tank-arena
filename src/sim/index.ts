@@ -550,6 +550,50 @@ export class Simulation {
       }
       if (!ok) continue;
 
+      // 2 人局快速接敌公平性：中心掩体保证开局不对射；同时保证存在一个 20px 净空的
+      // 侧翼点，两名玩家各自 ≤600px（约 4s 路程）即可到达且对对方出生点有精确 LOS，
+      // 避免“整局都在绕墙找射界”。
+      if (spawns.length === 2) {
+        const inCell = (px: number, py: number, cell: number, inflate: number): boolean => {
+          const c = cell % COLS;
+          const r = Math.floor(cell / COLS);
+          return px >= c * TILE - inflate && px <= (c + 1) * TILE + inflate && py >= r * TILE - inflate && py <= (r + 1) * TILE + inflate;
+        };
+        const segHits = (ax: number, ay: number, bx: number, by: number, inflate: number): boolean => {
+          const dx = bx - ax, dy = by - ay;
+          const len = Math.hypot(dx, dy);
+          if (len <= 1e-9) return false;
+          const ux = dx / len, uy = dy / len;
+          for (let cell = 0; cell < totalCells; cell++) {
+            if (!occupied[cell]) continue;
+            const c = cell % COLS, r = Math.floor(cell / COLS);
+            if (rayAabb(ax, ay, ux, uy, len, c * TILE - inflate, r * TILE - inflate, (c + 1) * TILE + inflate, (r + 1) * TILE + inflate)) return true;
+          }
+          return false;
+        };
+        const [s0, s1] = spawns as [SpawnInfo, SpawnInfo];
+        let quickFlank = false;
+        for (let ri = 0; ri < 4 && !quickFlank; ri++) {
+          const rad = [150, 180, 210, 240][ri]!;
+          for (let ai = 0; ai < 24; ai++) {
+            const ang = (ai * 15 * Math.PI) / 180;
+            const px = SPAWN_CENTER_X + Math.cos(ang) * rad;
+            const py = SPAWN_CENTER_Y + Math.sin(ang) * rad;
+            if (px < 24 || px > ARENA_W - 24 || py < 24 || py > ARENA_H - 24) continue;
+            if (Math.hypot(px - s0.x, py - s0.y) > 600 || Math.hypot(px - s1.x, py - s1.y) > 600) continue;
+            let clear = true;
+            for (let cell = 0; cell < totalCells && clear; cell++) {
+              if (occupied[cell] && inCell(px, py, cell, 20)) clear = false;
+            }
+            if (!clear) continue;
+            if (segHits(s0.x, s0.y, px, py, 8) || segHits(s1.x, s1.y, px, py, 8)) continue;
+            quickFlank = true;
+            break;
+          }
+        }
+        if (!quickFlank) continue;
+      }
+
       // 墙体全部不可破坏且反弹子弹（钢墙）：不再区分砖/钢，也不存在打碎。
       const walls: Wall[] = [];
       for (const oi of selected) {

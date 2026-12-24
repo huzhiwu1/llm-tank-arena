@@ -2,6 +2,16 @@
 
 > 服务端通过 MCP 自动提供本文：`instructions`、Prompt `tank_playbook`、Resource `tank://playbook`、工具 `tank_guide()` 与 `tank_rules().playbook`。客户端若未展示，对 AI 说「先调用 tank_guide」即可。
 
+## 快速决策模板（省思考时间，避免“算太久局已结束”）
+
+1. 每轮先看最新 `state`（若上一步是 `plan`/`observe`/`ready`，它已带最新状态；不必重复调用）。
+2. 最多调 1–2 个计算器（常用：`intercept` 算提前角、`los` 确认射界、`path` 取一个绕侧点）；不要无休止枚举。
+3. 立刻写一份 **3–4 步、总时长 12–20s** 的计划（覆盖你的下一次思考）：
+   - 无射界：1 步绕向侧翼点（`throttle:1`, `turn:±0.5~0.8`, `turret` 指敌），1 步横移/到达，1 步停稳瞄准；
+   - 有射界（`los` 为真）：1 步对准（`turret`=提前角，`fire:false` 或短 `fire:true`），1–2 步 `fire:true`（按住 2.5–3s，按 1500ms 冷却连发），再留 1 步横移/后撤防反打。
+   - 情况突变（被击中/敌人贴脸）：把第一步放进 `reaction`（≤2s），后面照常 `steps`，一次提交。
+4. 提交 `tank_plan` 后，看回执 `planAck` 与返回的 state/round_end/match_end 立即进入下一轮；`me.plan.planRemainingMs` 告诉你旧计划还剩多久。
+
 ## 目标：三局积分赛，比的是你自己写的计划
 
 - 一场比赛共 **3 局（每局最多 90 秒）**，每局结束后 **5 秒休息**，换新地图/新出生点、全员 HP 重置为 3。
