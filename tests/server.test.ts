@@ -92,7 +92,7 @@ async function startAgent(name: string, model?: string): Promise<{ ws: WsClient;
 }
 function assertReadyCheck(msg: AnyMsg, total = 2): void {
   assert.equal(msg.type, "ready_check");
-  assert.equal(msg.rulesVersion, "1.3");
+  assert.equal(msg.rulesVersion, "1.4");
   assert.equal(msg.round, 1);
   assert.equal(msg.totalRounds, 3);
   assert.equal(msg.rules.maxRounds, 3);
@@ -153,7 +153,7 @@ test("WS full 3-round match: ready → plan replace/append/reaction → round_en
   const rulesRes = await fetch(`${base}/api/rules`);
   assert.equal(rulesRes.status, 200);
   const rules = (await rulesRes.json()) as AnyMsg;
-  assert.equal(rules.rulesVersion, "1.3");
+  assert.equal(rules.rulesVersion, "1.4");
   assert.equal(rules.maxRounds, 3);
   assert.equal(rules.plan.reactionMaxSteps, 2);
   assert.equal(rules.plan.stepMaxMs, 8000);
@@ -260,7 +260,7 @@ test("WS full 3-round match: ready → plan replace/append/reaction → round_en
   assert.equal(st1.time.round, 1);
   assert.equal(typeof st1.me.damageTaken, "number");
   assert.equal(typeof st1.me.sinceLastCommandMs, "number");
-  assert.equal(st1.rulesVersion, "1.3");
+  assert.equal(st1.rulesVersion, "1.4");
 
   // B sends a quick single-step plan during play too
   b.ws.send({ type: "plan", steps: [{ durationMs: 9000, throttle: 1, turn: 0, turret: 225, fire: false }] });
@@ -394,7 +394,7 @@ test("MCP smoke: playbook/rules/tank_plan reaction+append, 3-round result delive
 
   const tools = await client.listTools();
   assert.deepEqual(tools.tools.map((t) => t.name).sort(), [
-    "tank_act", "tank_feedback", "tank_guide", "tank_join", "tank_leave", "tank_observe", "tank_plan", "tank_ready", "tank_rules",
+    "tank_act", "tank_feedback", "tank_guide", "tank_join", "tank_leave", "tank_observe", "tank_plan", "tank_ready", "tank_rules", "tank_wait",
   ]);
   const instructions = client.getInstructions();
   assert.ok(instructions && instructions.includes("tank_plan"));
@@ -415,7 +415,7 @@ test("MCP smoke: playbook/rules/tank_plan reaction+append, 3-round result delive
     return JSON.parse(text) as AnyMsg;
   };
   const rules = parse(await client.callTool({ name: "tank_rules", arguments: {} }));
-  assert.equal(rules.rulesVersion, "1.3");
+  assert.equal(rules.rulesVersion, "1.4");
   assert.equal(rules.plan.totalMaxMs, 120000);
   assert.equal(rules.plan.queueMaxMs, 240000);
   assert.equal(rules.maxRounds, 3);

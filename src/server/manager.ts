@@ -7,6 +7,7 @@ import { networkInterfaces } from "node:os";
 import { RULES, RULES_VERSION, STATE_EVERY_TICKS, TICK_MS } from "../rules.ts";
 import type { EndReason, PlayerInfo, RankingEntry, SimEvent, SimSnapshot, TankState, Wall } from "../types.ts";
 import { Simulation, fnv1a32 } from "../sim/index.ts";
+import { parseCondition, evalCondition, parseAction, actionSteer, losClear, segmentHitsWall, type StrategyAction, type Cond, type StrategyCtx } from "./strategy.ts";
 
 export const COLORS = [
   "#63d8ff", "#ffb347", "#b388ff", "#7dff8a", "#ff6b9d", "#ffe066",
@@ -44,25 +45,47 @@ interface SeqEvent extends Record<string, unknown> {
   seq: number;
 }
 
+interface StepUntil { cond: Cond; timeoutMs: number; }
 interface PlanStep {
   durationMs: number;
   throttle: number;
   turn: number;
   turret: number;
   fire: boolean | "los";
-  /** 可选：本步 30Hz 持续跟踪该 seat 的炮塔（由模型写在计划里的反应规则，不是外部代打） */
   trackSeat?: number;
-  /** trackSeat 时是否计算 180px/s 弹道提前量（默认 true） */
   lead?: boolean;
-  /** 可选：服务端 30Hz 检测 1.2s 内来袭子弹并临时横向闪避（模型写在计划里的规避规则） */
   evade?: boolean;
+  action?: StrategyAction;
+  until?: StepUntil;
 }
+interface PlanRule {
+  trigger: "onBullet" | "onHit" | "onNoLOS";
+  noLoseSeat?: number;
+  cooldownMs: number;
+  maxTriggers: number;
+  step: PlanStep;
+}
+interface OverlayState { rule: PlanRule; remainingTicks: number; }
 
 interface PlanState {
   steps: PlanStep[];
   index: number;
   ticksRemaining: number;
   note: string;
+  rules: PlanRule[];
+  ruleUses: number[];
+  ruleLastTick: number[];
+  overlay: OverlayState | null;
+  overlayTicks: number;
+  stepStartTick: number;
+  lastHitHandledTick: number;
+  stuckTicks: number;
+  lastX: number;
+  lastY: number;
+  untilTriggered: number;
+  ruleFires: number;
+  planExpired: number;
+  gateTimeouts: number;
 }
 
 interface MatchTotals {
@@ -100,6 +123,8 @@ interface ActiveMatch {
   lingerCoverageTicks: Map<number, number>;
   playingTicks: number;
   planLatencyMs: Map<number, number[]>;
+  hitTickBySeat: Map<number, number>;
+  audit: Map<number, Record<string, number>>;
   roundStartedAt: number;
   startedAt: number;
   lastTickAt: number;
@@ -185,6 +210,7 @@ export class Manager {
   private readonly intermissionMs: number;
   private readonly countdownMs: number;
   private readonly roundPrepTimeoutMs: number;
+  private waiters: Array<{ key: string; match: ActiveMatch; until: Set<string>; resolve: (v: Record<string, unknown>) => void; timer: NodeJS.Timeout }> = [];
 
   constructor(opts?: { port?: number }) {
     this.port = opts?.port ?? Number(process.env.PORT ?? 3000);
@@ -370,6 +396,9 @@ export class Manager {
     }
     const existing = match.plans.get(seat);
     let ack: Record<string, unknown>;
+    if (mode === "append" && existing && parsed.rules.length > 0) {
+      return errorMsg("invalid_plan", "append 不支持新增 rules；请用 mode=replace");
+    }
     if (!hasReaction && mode === "append" && existing) {
       const pendingStepsAfter = existing.steps.length - existing.index - 1;
       const existingTicks = existing.ticksRemaining;
@@ -411,11 +440,26 @@ export class Manager {
         previousSteps = 1 + (existing.steps.length - existing.index - 1);
       }
       const first = parsed.steps[0]!;
+      if (parsed.rules.length > 0 && mode === "append") { /* handled before existing? */ }
       const plan: PlanState = {
         steps: parsed.steps,
         index: 0,
         ticksRemaining: stepTicks(first),
         note: parsed.note,
+        rules: parsed.rules,
+        ruleUses: parsed.rules.map(() => 0),
+        ruleLastTick: parsed.rules.map(() => -99999),
+        overlay: null,
+        overlayTicks: 0,
+        stepStartTick: match.sim.tick,
+        lastHitHandledTick: match.hitTickBySeat.get(seat) ?? -1,
+        stuckTicks: 0,
+        lastX: match.sim.snapshot().tanks.find((t) => t.seat === seat)?.x ?? 0,
+        lastY: match.sim.snapshot().tanks.find((t) => t.seat === seat)?.y ?? 0,
+        untilTriggered: 0,
+        ruleFires: 0,
+        planExpired: 0,
+        gateTimeouts: 0,
       };
       match.lingers.delete(seat);
       match.plans.set(seat, plan);
@@ -481,16 +525,72 @@ export class Manager {
     return res;
   }
 
-  private parsePlan(raw: unknown): { ok: true; steps: PlanStep[]; note: string; totalDurationMs: number; reactionSteps: number; reactionDurationMs: number } | { ok: false; code: string; error: string } {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, code: "invalid_plan", error: "plan 必须是 {reaction?:[...], steps?:[...], note?}" };
+  private normalizeAction(raw: unknown): { ok: true; action: StrategyAction } | { ok: false; error: string } {
+    const a = parseAction(raw);
+    if (!a) return { ok: false, error: "action 必须是 {type:'hold'}|{type:'goto',x,y,arriveRadius?}|{type:'orbit',seat,radiusPx?,dir?}" };
+    return { ok: true, action: a };
+  }
+
+  private normalizeStep(rs: unknown, label: string, maxStepMs: number, minStepMs = 100): { ok: true; step: PlanStep } | { ok: false; code: string; error: string } {
+    if (!rs || typeof rs !== "object" || Array.isArray(rs)) return { ok: false, code: "invalid_plan", error: `${label} 必须是对象` };
+    const o = rs as Record<string, unknown>;
+    const throttleOk = o.throttle === undefined || (typeof o.throttle === "number" && Number.isFinite(o.throttle));
+    const turnOk = o.turn === undefined || (typeof o.turn === "number" && Number.isFinite(o.turn));
+    if (!throttleOk || !turnOk) return { ok: false, code: "invalid_plan", error: `${label}.throttle/turn 必须是有限数字` };
+    let action: StrategyAction | undefined;
+    if (o.action !== undefined) {
+      if (o.throttle !== undefined || o.turn !== undefined) return { ok: false, code: "invalid_plan", error: `${label}: action 与 throttle/turn 互斥` };
+      const ar = this.normalizeAction(o.action);
+      if (!ar.ok) return { ok: false, code: "invalid_plan", error: `${label}.${ar.error}` };
+      action = ar.action;
+    }
+    const hasTrack = o.track !== undefined;
+    let trackSeat: number | undefined;
+    if (hasTrack) {
+      if (typeof o.track !== "number" || !Number.isInteger(o.track) || o.track < 0) return { ok: false, code: "invalid_plan", error: `${label}.track 必须是 seat 整数` };
+      trackSeat = o.track;
+    }
+    let turret = 0;
+    if (o.turret !== undefined) {
+      if (typeof o.turret !== "number" || !Number.isFinite(o.turret)) return { ok: false, code: "invalid_plan", error: `${label}.turret 必须是有限数字` };
+      turret = normDeg(o.turret);
+    } else if (!hasTrack && !action) return { ok: false, code: "invalid_plan", error: `${label} 必须提供 action / track / turret 之一` };
+    let fireVal: boolean | "los";
+    if (o.fire === undefined) fireVal = false;
+    else if (typeof o.fire === "boolean") fireVal = o.fire;
+    else if (o.fire === "los") fireVal = "los";
+    else return { ok: false, code: "invalid_plan", error: `${label}.fire 必须是 boolean 或 "los"` };
+    if (fireVal === "los" && !hasTrack) return { ok: false, code: "invalid_plan", error: `${label}.fire="los" 需要同时提供 track` };
+    if (o.lead !== undefined && typeof o.lead !== "boolean") return { ok: false, code: "invalid_plan", error: `${label}.lead 必须是布尔` };
+    if (o.evade !== undefined && typeof o.evade !== "boolean") return { ok: false, code: "invalid_plan", error: `${label}.evade 必须是布尔` };
+    if (typeof o.durationMs !== "number" || !Number.isFinite(o.durationMs)) return { ok: false, code: "invalid_plan", error: `${label}.durationMs 必须是有限数字` };
+    const durationMs = Math.round(clampNum(o.durationMs, minStepMs, maxStepMs));
+    let until: StepUntil | undefined;
+    if (o.until !== undefined) {
+      if (!o.until || typeof o.until !== "object" || Array.isArray(o.until)) return { ok: false, code: "invalid_plan", error: `${label}.until 必须是对象 {cond,timeoutMs?}` };
+      const u = o.until as Record<string, unknown>;
+      const cond = parseCondition(String(u.cond ?? ""));
+      if (!cond) return { ok: false, code: "invalid_plan", error: `${label}.until.cond 不支持：${String(u.cond)}` };
+      let timeoutMs: number = RULES.strategy.untilTimeoutDefaultMs;
+      if (u.timeoutMs !== undefined) {
+        if (typeof u.timeoutMs !== "number" || !Number.isFinite(u.timeoutMs)) return { ok: false, code: "invalid_plan", error: `${label}.until.timeoutMs 必须是数字` };
+        timeoutMs = Math.round(clampNum(u.timeoutMs, 1000, RULES.strategy.untilTimeoutMaxMs));
+      }
+      until = { cond, timeoutMs };
+    }
+    const throttle = clampNum(typeof o.throttle === "number" ? o.throttle : 0, RULES.command.throttle[0], RULES.command.throttle[1]);
+    const turn = clampNum(typeof o.turn === "number" ? o.turn : 0, RULES.command.turn[0], RULES.command.turn[1]);
+    return { ok: true, step: { durationMs, throttle, turn, turret, fire: fireVal, ...(hasTrack ? { trackSeat, lead: o.lead !== false } : {}), ...(o.evade === true ? { evade: true } : {}), ...(action ? { action } : {}), ...(until ? { until } : {}) } };
+  }
+
+  private parsePlan(raw: unknown): { ok: true; steps: PlanStep[]; note: string; totalDurationMs: number; reactionSteps: number; reactionDurationMs: number; rules: PlanRule[] } | { ok: false; code: string; error: string } {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, code: "invalid_plan", error: "plan 必须是对象" };
     const obj = raw as Record<string, unknown>;
     const rawReaction = obj.reaction;
     const rawSteps = obj.steps;
     let reactionRaw: unknown[] = [];
     if (rawReaction !== undefined) {
-      if (!Array.isArray(rawReaction) || rawReaction.length === 0 || rawReaction.length > RULES.plan.reactionMaxSteps) {
-        return { ok: false, code: "invalid_plan", error: `reaction 必须是 1..${RULES.plan.reactionMaxSteps} 步数组` };
-      }
+      if (!Array.isArray(rawReaction) || rawReaction.length === 0 || rawReaction.length > RULES.plan.reactionMaxSteps) return { ok: false, code: "invalid_plan", error: `reaction 必须是 1..${RULES.plan.reactionMaxSteps} 步数组` };
       reactionRaw = rawReaction;
     }
     let normalRaw: unknown[] = [];
@@ -498,60 +598,109 @@ export class Manager {
       if (!Array.isArray(rawSteps)) return { ok: false, code: "invalid_plan", error: "steps 必须是数组" };
       normalRaw = rawSteps;
     }
-    if (reactionRaw.length === 0 && normalRaw.length === 0) {
-      return { ok: false, code: "invalid_plan", error: "reaction 与 steps 至少提供一项" };
-    }
+    if (reactionRaw.length === 0 && normalRaw.length === 0) return { ok: false, code: "invalid_plan", error: "reaction 与 steps 至少提供一项" };
     const combinedRaw = [...reactionRaw, ...normalRaw];
     if (combinedRaw.length > RULES.plan.maxSteps) return { ok: false, code: "invalid_plan", error: `reaction+steps 最多 ${RULES.plan.maxSteps} 步` };
     const steps: PlanStep[] = [];
     let total = 0;
     let reactionDurationMs = 0;
     for (let i = 0; i < combinedRaw.length; i++) {
-      const rs = combinedRaw[i];
       const isReaction = i < reactionRaw.length;
-      if (!rs || typeof rs !== "object" || Array.isArray(rs)) return { ok: false, code: "invalid_plan", error: `steps[${i}] 必须是对象` };
-      const o = rs as Record<string, unknown>;
-      if (o.throttle !== undefined && (typeof o.throttle !== "number" || !Number.isFinite(o.throttle))) return { ok: false, code: "invalid_plan", error: `steps[${i}].throttle 必须是有限数字` };
-      if (o.turn !== undefined && (typeof o.turn !== "number" || !Number.isFinite(o.turn))) return { ok: false, code: "invalid_plan", error: `steps[${i}].turn 必须是有限数字` };
-      const hasTrack = o.track !== undefined;
-      let trackSeat: number | undefined;
-      if (hasTrack) {
-        if (typeof o.track !== "number" || !Number.isInteger(o.track) || o.track < 0) {
-          return { ok: false, code: "invalid_plan", error: `steps[${i}].track 必须是 seat 整数` };
-        }
-        trackSeat = o.track;
+      const nr = this.normalizeStep(combinedRaw[i], `steps[${i}]`, isReaction ? RULES.plan.reactionMaxMs : RULES.plan.stepMaxMs);
+      if (!nr.ok) return nr;
+      const step = nr.step;
+      if (isReaction) reactionDurationMs += step.durationMs;
+      steps.push(step);
+      total += step.durationMs;
+    }
+    if (reactionDurationMs > RULES.plan.reactionMaxMs) return { ok: false, code: "invalid_plan", error: `reaction 总时长 ${reactionDurationMs}ms 超过 ${RULES.plan.reactionMaxMs}ms` };
+    if (total > RULES.plan.totalMaxMs) return { ok: false, code: "plan_too_long", error: `计划总时长 ${total}ms 超过上限 ${RULES.plan.totalMaxMs}ms` };
+    const rules: PlanRule[] = [];
+    if (obj.rules !== undefined) {
+      if (!Array.isArray(obj.rules) || obj.rules.length > RULES.strategy.maxRules) return { ok: false, code: "invalid_plan", error: `rules 必须是 0..${RULES.strategy.maxRules} 条数组` };
+      for (let i = 0; i < obj.rules.length; i++) {
+        const rr = obj.rules[i];
+        if (!rr || typeof rr !== "object" || Array.isArray(rr)) return { ok: false, code: "invalid_plan", error: `rules[${i}] 必须是对象` };
+        const r = rr as Record<string, unknown>;
+        let trigger = "";
+        let noLoseSeat: number | undefined;
+        if (r.trigger === "onHit" || r.trigger === "onBullet") trigger = r.trigger;
+        else if (r.trigger === "onNoLOS" || (typeof r.trigger === "string" && r.trigger.startsWith("onNoLOS:"))) {
+          trigger = "onNoLOS";
+          if (typeof r.trigger === "string" && r.trigger.includes(":")) {
+            const n = Number(r.trigger.split(":")[1]);
+            if (!Number.isInteger(n) || n < 0) return { ok: false, code: "invalid_plan", error: `rules[${i}].trigger seat 无效` };
+            noLoseSeat = n;
+          }
+        } else return { ok: false, code: "invalid_plan", error: `rules[${i}].trigger 必须是 onHit|onBullet|onNoLOS` };
+        if (r.cooldownMs !== undefined && (typeof r.cooldownMs !== "number" || !Number.isFinite(r.cooldownMs))) return { ok: false, code: "invalid_plan", error: `rules[${i}].cooldownMs 必须是数字` };
+        const cooldownMs = Math.round(clampNum(typeof r.cooldownMs === "number" ? r.cooldownMs : RULES.strategy.ruleCooldownDefaultMs, RULES.strategy.ruleCooldownMinMs, 30000));
+        if (r.maxTriggers !== undefined && (typeof r.maxTriggers !== "number" || !Number.isFinite(r.maxTriggers))) return { ok: false, code: "invalid_plan", error: `rules[${i}].maxTriggers 必须是数字` };
+        const maxTriggers = Math.round(clampNum(typeof r.maxTriggers === "number" ? r.maxTriggers : RULES.strategy.ruleDefaultMaxTriggers, 1, RULES.strategy.ruleMaxTriggers));
+        const durationMs = typeof r.durationMs === "number" && Number.isFinite(r.durationMs) ? r.durationMs : 1000;
+        const stepObj = { durationMs, ...r };
+        const nr = this.normalizeStep(stepObj, `rules[${i}]`, RULES.strategy.ruleDurationMaxMs, 100);
+        if (!nr.ok) return nr;
+        rules.push({ trigger: trigger as PlanRule["trigger"], noLoseSeat, cooldownMs, maxTriggers, step: nr.step });
       }
-      let turret = 0;
-      if (o.turret !== undefined) {
-        if (typeof o.turret !== "number" || !Number.isFinite(o.turret)) return { ok: false, code: "invalid_plan", error: `steps[${i}].turret 必须是有限数字` };
-        turret = normDeg(o.turret);
-      } else if (!hasTrack) {
-        return { ok: false, code: "invalid_plan", error: `steps[${i}] 必须提供 turret 或 track` };
+    }
+    return { ok: true, steps, note: cleanNote(obj.note), totalDurationMs: total, reactionSteps: reactionRaw.length, reactionDurationMs, rules };
+  }
+
+  private resolveWaiter(w: { key: string; match: ActiveMatch; until: Set<string>; resolve: (v: Record<string, unknown>) => void; timer: NodeJS.Timeout }, res: Record<string, unknown>): void {
+    const i = this.waiters.indexOf(w);
+    if (i === -1) return;
+    this.waiters.splice(i, 1);
+    clearTimeout(w.timer);
+    w.resolve(res);
+  }
+
+  private notifyEventWaiters(match: ActiveMatch, ev: SimEvent): void {
+    for (const w of [...this.waiters]) {
+      if (w.match !== match) continue;
+      const s = this.sessions.get(w.key);
+      const seat = s?.matchSeat ?? -1;
+      const kinds: string[] = [ev.type];
+      if (ev.type === "hit") {
+        kinds.push("hit_received", "hit_dealt");
+        if (ev.target === seat && ev.by === seat) kinds.push("self_hit");
+      } else if (ev.type === "destroyed") {
+        kinds.push("you_died", "kill");
       }
-      let fireVal: boolean | "los";
-      if (o.fire === undefined) fireVal = false;
-      else if (typeof o.fire === "boolean") fireVal = o.fire;
-      else if (o.fire === "los") fireVal = "los";
-      else return { ok: false, code: "invalid_plan", error: `steps[${i}].fire 必须是 boolean 或 "los"` };
-      if (fireVal === "los" && !hasTrack) return { ok: false, code: "invalid_plan", error: `steps[${i}].fire="los" 需要同时提供 track` };
-      if (o.lead !== undefined && typeof o.lead !== "boolean") return { ok: false, code: "invalid_plan", error: `steps[${i}].lead 必须是布尔` };
-      if (o.evade !== undefined && typeof o.evade !== "boolean") return { ok: false, code: "invalid_plan", error: `steps[${i}].evade 必须是布尔` };
-      if (typeof o.durationMs !== "number" || !Number.isFinite(o.durationMs)) return { ok: false, code: "invalid_plan", error: `steps[${i}].durationMs 必须是有限数字` };
-      const maxMs = isReaction ? RULES.plan.reactionMaxMs : RULES.plan.stepMaxMs;
-      const durationMs = Math.round(clampNum(o.durationMs, RULES.plan.stepMinMs, maxMs));
-      if (isReaction) reactionDurationMs += durationMs;
-      const throttle = clampNum(typeof o.throttle === "number" ? o.throttle : 0, RULES.command.throttle[0], RULES.command.throttle[1]);
-      const turn = clampNum(typeof o.turn === "number" ? o.turn : 0, RULES.command.turn[0], RULES.command.turn[1]);
-      steps.push({ durationMs, throttle, turn, turret, fire: fireVal, ...(hasTrack ? { trackSeat, lead: o.lead !== false } : {}), ...(o.evade === true ? { evade: true } : {}) });
-      total += durationMs;
+      if (kinds.some((k) => w.until.has(k))) {
+        // delay microtask so events are all recorded before observe consumes them
+        queueMicrotask(() => { if (this.waiters.includes(w)) this.resolveWaiter(w, this.observe(w.key)); });
+      }
     }
-    if (reactionDurationMs > RULES.plan.reactionMaxMs) {
-      return { ok: false, code: "invalid_plan", error: `reaction 总时长 ${reactionDurationMs}ms 超过 ${RULES.plan.reactionMaxMs}ms` };
+  }
+
+  private notifyKindWaiters(match: ActiveMatch, kind: string): void {
+    for (const w of [...this.waiters]) {
+      if (w.match !== match || !w.until.has(kind)) continue;
+      queueMicrotask(() => { if (this.waiters.includes(w)) this.resolveWaiter(w, this.observe(w.key)); });
     }
-    if (total > RULES.plan.totalMaxMs) {
-      return { ok: false, code: "plan_too_long", error: `计划总时长 ${total}ms 超过上限 ${RULES.plan.totalMaxMs}ms` };
-    }
-    return { ok: true, steps, note: cleanNote(obj.note), totalDurationMs: total, reactionSteps: reactionRaw.length, reactionDurationMs };
+  }
+
+  async waitEvents(key: string, untilRaw: unknown, timeoutMsRaw: unknown): Promise<Record<string, unknown>> {
+    const s = this.sessions.get(key);
+    if (!s) return errorMsg("unknown_session", "会话不存在");
+    s.lastSeen = Date.now();
+    if (s.state !== "in_match" || !this.activeMatch || this.activeMatch.ended) return { ...this.buildCurrentResponse(s), waitTimeout: false };
+    const match = this.activeMatch;
+    const until = new Set(Array.isArray(untilRaw) ? untilRaw.map((x) => String(x)) : ["hit_received", "hit_dealt", "round_end", "match_end"]);
+    const timeoutMs = Math.round(clampNum(typeof timeoutMsRaw === "number" ? timeoutMsRaw : 45000, 100, 45000));
+    return await new Promise<Record<string, unknown>>((resolve) => {
+      const w = {
+        key, match, until,
+        resolve,
+        timer: setTimeout(() => {
+          if (!this.waiters.includes(w)) return;
+          const res = this.observe(key);
+          this.resolveWaiter(w, { ...res, waitTimeout: true });
+        }, timeoutMs),
+      };
+      this.waiters.push(w);
+    });
   }
 
   observe(key: string): Record<string, unknown> {
@@ -700,7 +849,7 @@ export class Manager {
       round: 1, totalRounds: RULES.maxRounds, phase: "preparing",
       readySeats: new Set(), readyDeadlineAt: Date.now() + RULES.readyTimeoutMs,
       countdownEndsAt: 0, intermissionEndsAt: 0, intermissionMinEndsAt: 0, intermissionDeadline: 0, lastIntermissionBroadcastAt: 0,
-      lingers: new Map(), evadeReadyAt: new Map(), coverageTicks: new Map(), activeCoverageTicks: new Map(), lingerCoverageTicks: new Map(), playingTicks: 0, planLatencyMs: new Map(), roundStartedAt: Date.now(),
+      lingers: new Map(), evadeReadyAt: new Map(), coverageTicks: new Map(), activeCoverageTicks: new Map(), lingerCoverageTicks: new Map(), playingTicks: 0, planLatencyMs: new Map(), hitTickBySeat: new Map(), audit: new Map(players.map((p) => [p.seat, { hitsDealt: 0, hitsTaken: 0, selfHits: 0, shotsFired: 0, ruleFires: 0, untilTriggered: 0, stepsExecuted: 0, losBlockedMs: 0, planExpired: 0 }])), roundStartedAt: Date.now(),
       startedAt: Date.now(), lastTickAt: Date.now(),
       events: [], nextEventSeq: 1, ended: false, plans: new Map(), totals,
       forfeitedSeats: new Set(), roundResults: [], playingDurationMs: 0,
@@ -862,8 +1011,12 @@ export class Manager {
     return t0 <= t1;
   }
 
-  private isReactiveStep(step: PlanStep): boolean {
+  private hasReactiveFields(step: PlanStep): boolean {
     return step.trackSeat !== undefined || step.fire === "los" || step.evade === true;
+  }
+
+  private isReactiveStep(step: PlanStep): boolean {
+    return this.hasReactiveFields(step) || step.action !== undefined || step.until !== undefined;
   }
 
   private pointSafe(mapWalls: Wall[], x: number, y: number, margin: number): boolean {
@@ -959,16 +1112,208 @@ export class Manager {
 
   private updateReactivePlans(match: ActiveMatch): void {
     let snap: SimSnapshot | null = null;
-    for (const [seat, plan] of match.plans) {
-      const step = plan.steps[plan.index];
-      if (!step || !this.isReactiveStep(step)) continue;
+    for (const [seat, plan] of [...match.plans.entries()]) {
       if (!snap) snap = match.sim.snapshot();
-      this.applyReactiveStep(match, seat, step, snap);
+      this.evaluatePlanTick(match, seat, plan, snap);
     }
     for (const [seat, linger] of match.lingers) {
       if (match.plans.has(seat)) { match.lingers.delete(seat); continue; }
       if (!snap) snap = match.sim.snapshot();
       this.applyReactiveStep(match, seat, linger, snap);
+    }
+  }
+
+  private auditAdd(match: ActiveMatch, seat: number, key: string, amount = 1): void {
+    const a = match.audit.get(seat);
+    if (a) a[key] = (a[key] ?? 0) + amount;
+  }
+
+  private buildAudit(match: ActiveMatch): Array<Record<string, unknown>> {
+    return match.players.map((p) => ({ seat: p.seat, name: p.name, ...(match.audit.get(p.seat) ?? {}) }));
+  }
+
+  private completeStrategyPlan(match: ActiveMatch, seat: number, plan: PlanState, snap: SimSnapshot): void {
+    const last = plan.steps[Math.min(plan.index, plan.steps.length - 1)];
+    match.plans.delete(seat);
+    if (last && this.hasReactiveFields(last)) {
+      match.lingers.set(seat, {
+        durationMs: 1000, throttle: 0, turn: 0, turret: last.turret, fire: last.fire === "los" ? "los" : false,
+        ...(last.trackSeat !== undefined ? { trackSeat: last.trackSeat, lead: last.lead } : {}),
+        ...(last.evade ? { evade: true } : {}),
+      });
+    } else {
+      match.lingers.delete(seat);
+      this.stopSeat(match, seat, last?.turret ?? 0);
+    }
+  }
+
+  private advanceStrategyStep(match: ActiveMatch, seat: number, plan: PlanState, snap: SimSnapshot): boolean {
+    plan.index += 1;
+    if (plan.index >= plan.steps.length) {
+      this.auditAdd(match, seat, "planExpired");
+      this.completeStrategyPlan(match, seat, plan, snap);
+      return false;
+    }
+    const ns = plan.steps[plan.index]!;
+    plan.ticksRemaining = stepTicks(ns);
+    plan.stepStartTick = match.sim.tick;
+    plan.stuckTicks = 0;
+    const me = snap.tanks.find((t) => t.seat === seat);
+    plan.lastX = me?.x ?? 0; plan.lastY = me?.y ?? 0;
+    return true;
+  }
+
+  private computeAim(step: PlanStep, me: TankState, snap: SimSnapshot, walls: Wall[]): { bearing: number; visible: boolean } {
+    let bearing = me.command?.turretTargetDeg ?? me.turretDeg;
+    let visible = false;
+    if (step.trackSeat !== undefined) {
+      const target = snap.tanks.find((t) => t.seat === step.trackSeat);
+      if (target && target.alive && !target.forfeited) {
+        let ax = target.x, ay = target.y;
+        if (step.lead !== false) {
+          const sp = target.speed ?? 0;
+          const hr = ((target.hullDeg ?? 0) * Math.PI) / 180;
+          const vx = Math.cos(hr) * sp, vy = Math.sin(hr) * sp;
+          let t = 0;
+          for (let i = 0; i < 4; i++) {
+            ax = target.x + vx * t; ay = target.y + vy * t;
+            t = Math.min(Math.hypot(ax - me.x, ay - me.y) / RULES.bullet.speed, 3.5);
+          }
+          ax = target.x + vx * t; ay = target.y + vy * t;
+        }
+        bearing = normDeg((Math.atan2(ay - me.y, ax - me.x) * 180) / Math.PI);
+        const dist = Math.hypot(target.x - me.x, target.y - me.y);
+        let blocked = false;
+        for (const w of walls) if (segmentHitsWall(me.x, me.y, target.x, target.y, w, RULES.bullet.radius + 2)) { blocked = true; break; }
+        visible = !blocked && dist <= RULES.bullet.maxDistancePx - 8 && dist >= 40;
+      }
+    } else {
+      bearing = step.turret;
+    }
+    return { bearing, visible };
+  }
+
+  private applyPlanCommand(match: ActiveMatch, seat: number, plan: PlanState, step: PlanStep, snap: SimSnapshot, ticks: number, overlay: boolean): void {
+    const me = snap.tanks.find((t) => t.seat === seat);
+    if (!me) return;
+    const walls = match.sim.walls;
+    const ctx: StrategyCtx = { me, tanks: snap.tanks, walls, hitReceivedSinceStep: false, threat: false };
+    let throttle = step.throttle;
+    let turn = step.turn;
+    if (!overlay && step.action) {
+      const st = actionSteer(step.action, ctx);
+      throttle = st.throttle; turn = st.turn;
+    }
+    let threatMovement: { throttle: number; turn: number } | null = null;
+    if (step.evade) {
+      const readyTick = match.evadeReadyAt.get(seat) ?? 0;
+      if (match.sim.tick >= readyTick) {
+        threatMovement = this.evadeMovement(match, snap, me);
+        if (threatMovement) {
+          throttle = threatMovement.throttle; turn = threatMovement.turn;
+          const cd = Math.max(1, Math.round((RULES.plan.evadeCooldownMs / 1000) * RULES.tickHz));
+          match.evadeReadyAt.set(seat, match.sim.tick + cd);
+        }
+      }
+    }
+    const aim = this.computeAim(step, me, snap, walls);
+    let fire: boolean | "los" = step.fire;
+    if (fire === "los") {
+      fire = aim.visible;
+      if (!aim.visible && !overlay) this.auditAdd(match, seat, "losBlockedMs", Math.round(TICK_MS));
+    }
+    const fireBool = fire === true;
+    this.applyStepCommand(match, seat, { ...step, throttle, turn, turret: Math.round(aim.bearing * 10) / 10, fire: fireBool }, ticks);
+  }
+
+  private maybeTriggerRule(match: ActiveMatch, seat: number, plan: PlanState, step: PlanStep, snap: SimSnapshot, me: TankState): boolean {
+    if (plan.rules.length === 0 || plan.overlay) return false;
+    const hitTick = match.hitTickBySeat.get(seat) ?? -1;
+    const walls = match.sim.walls;
+    const targetSeatForNoLos = (rule: PlanRule): number | undefined => {
+      if (rule.noLoseSeat !== undefined) return rule.noLoseSeat;
+      if (step.trackSeat !== undefined) return step.trackSeat;
+      let best: TankState | undefined; let bd = Infinity;
+      for (const t of snap.tanks) if (t.seat !== seat && t.alive && !t.forfeited) { const d = Math.hypot(t.x - me.x, t.y - me.y); if (d < bd) { bd = d; best = t; } }
+      return best?.seat;
+    };
+    const priority: PlanRule["trigger"][] = ["onBullet", "onHit", "onNoLOS"];
+    for (const trig of priority) {
+      for (let i = 0; i < plan.rules.length; i++) {
+        const rule = plan.rules[i]!;
+        if (rule.trigger !== trig) continue;
+        if ((plan.ruleUses[i] ?? 0) >= rule.maxTriggers) continue;
+        const cdTicks = Math.ceil((rule.cooldownMs / 1000) * RULES.tickHz);
+        if (match.sim.tick - (plan.ruleLastTick[i] ?? -99999) < cdTicks) continue;
+        let matched = false;
+        if (trig === "onBullet") matched = this.evadeMovement(match, snap, me) !== null;
+        else if (trig === "onHit") matched = hitTick > plan.lastHitHandledTick;
+        else {
+          const ts = targetSeatForNoLos(rule);
+          const target = ts !== undefined ? snap.tanks.find((t) => t.seat === ts) : undefined;
+          if (target && target.alive && !target.forfeited) matched = !losClear(walls, me.x, me.y, target.x, target.y);
+        }
+        if (!matched) continue;
+        const ticks = stepTicks(rule.step);
+        const budgetTicks = Math.ceil((RULES.strategy.overlayBudgetMs / 1000) * RULES.tickHz);
+        if (plan.overlayTicks + ticks > budgetTicks) continue;
+        plan.ruleUses[i] = (plan.ruleUses[i] ?? 0) + 1;
+        plan.ruleLastTick[i] = match.sim.tick;
+        plan.overlay = { rule, remainingTicks: ticks };
+        plan.overlayTicks += ticks;
+        plan.ruleFires += 1;
+        this.auditAdd(match, seat, "ruleFires");
+        if (trig === "onHit") plan.lastHitHandledTick = hitTick;
+        this.applyPlanCommand(match, seat, plan, rule.step, snap, ticks, true);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private evaluatePlanTick(match: ActiveMatch, seat: number, plan: PlanState, snap: SimSnapshot): void {
+    const me = snap.tanks.find((t) => t.seat === seat);
+    if (!me) return;
+    for (let guard = 0; guard <= plan.steps.length + 2; guard++) {
+      if (match.plans.get(seat) !== plan) return;
+      const step = plan.steps[plan.index];
+      if (!step) return;
+      if (plan.overlay) {
+        this.applyPlanCommand(match, seat, plan, plan.overlay.rule.step, snap, plan.overlay.remainingTicks, true);
+        return;
+      }
+      if (this.maybeTriggerRule(match, seat, plan, step, snap, me)) return;
+      if (step.until) {
+        const hitTick = match.hitTickBySeat.get(seat) ?? -1;
+        const ctx: StrategyCtx = {
+          me, tanks: snap.tanks, walls: match.sim.walls,
+          hitReceivedSinceStep: hitTick >= plan.stepStartTick && hitTick >= 0,
+          threat: this.evadeMovement(match, snap, me) !== null,
+        };
+        const condTrue = evalCondition(step.until.cond, ctx);
+        const elapsedMs = (match.sim.tick - plan.stepStartTick) * TICK_MS;
+        if (condTrue || elapsedMs >= step.until.timeoutMs) {
+          if (condTrue) { plan.untilTriggered += 1; this.auditAdd(match, seat, "untilTriggered"); }
+          else { plan.gateTimeouts += 1; }
+          this.auditAdd(match, seat, "stepsExecuted");
+          if (!this.advanceStrategyStep(match, seat, plan, snap)) return;
+          continue;
+        }
+      }
+      if (!plan.overlay && step.action && step.action.type !== "hold") {
+        const moved = Math.hypot(me.x - plan.lastX, me.y - plan.lastY);
+        if (moved < 0.4) {
+          plan.stuckTicks += 1;
+          if (plan.stuckTicks >= RULES.strategy.stuckTicks) {
+            this.auditAdd(match, seat, "stepsExecuted");
+            if (!this.advanceStrategyStep(match, seat, plan, snap)) return;
+            continue;
+          }
+        } else plan.stuckTicks = 0;
+        plan.lastX = me.x; plan.lastY = me.y;
+      }
+      this.applyPlanCommand(match, seat, plan, step, snap, Math.max(1, plan.ticksRemaining), false);
+      return;
     }
   }
 
@@ -988,18 +1333,21 @@ export class Manager {
 
   private advancePlans(match: ActiveMatch): void {
     for (const [seat, plan] of [...match.plans.entries()]) {
+      if (plan.overlay) continue;
       if (plan.ticksRemaining > 0) continue;
       const next = plan.index + 1;
       if (next < plan.steps.length) {
         plan.index = next;
         const step = plan.steps[next]!;
         plan.ticksRemaining = stepTicks(step);
+        plan.stepStartTick = match.sim.tick;
+        plan.stuckTicks = 0;
         if (this.isReactiveStep(step)) this.applyReactiveStep(match, seat, step, match.sim.snapshot());
         else this.applyStep(match, seat, step, plan.ticksRemaining);
       } else {
         const last = plan.steps[plan.index];
         match.plans.delete(seat);
-        if (last && this.isReactiveStep(last)) {
+        if (last && this.hasReactiveFields(last)) {
           // Linger：计划到期后不要变木头，保留最后一步的跟瞄/见射界开火/闪避姿态（移动归零）
           match.lingers.set(seat, {
             durationMs: 1000, throttle: 0, turn: 0, turret: last.turret, fire: last.fire,
@@ -1016,6 +1364,11 @@ export class Manager {
 
   private decrementPlans(match: ActiveMatch): void {
     for (const plan of match.plans.values()) {
+      if (plan.overlay) {
+        plan.overlay.remainingTicks -= 1;
+        if (plan.overlay.remainingTicks <= 0) plan.overlay = null;
+        continue; // overlay pauses step clock
+      }
       if (plan.ticksRemaining > 0) plan.ticksRemaining -= 1;
     }
   }
@@ -1170,7 +1523,7 @@ export class Manager {
     const planCoveragePct = match.playingTicks > 0 ? Math.round(((match.coverageTicks.get(seat) ?? 0) / match.playingTicks) * 100) : 0;
     const activePlanCoveragePct = match.playingTicks > 0 ? Math.round(((match.activeCoverageTicks.get(seat) ?? 0) / match.playingTicks) * 100) : 0;
     const lingerCoveragePct = match.playingTicks > 0 ? Math.round(((match.lingerCoverageTicks.get(seat) ?? 0) / match.playingTicks) * 100) : 0;
-    const meOut = { ...me, plan: this.planSummary(match, seat), dodgeReadyInMs, planCoveragePct, activePlanCoveragePct, lingerCoveragePct, avgPlanLatencyMs };
+    const meOut = { ...me, plan: this.planSummary(match, seat), dodgeReadyInMs, planCoveragePct, activePlanCoveragePct, lingerCoveragePct, avgPlanLatencyMs, audit: match.audit.get(seat) ?? {} };
     const msg: Record<string, unknown> = {
       type: "state",
       tick: snap.tick,
@@ -1488,8 +1841,13 @@ export class Manager {
   private addEvents(match: ActiveMatch, events: SimEvent[]): void {
     for (const ev of events) {
       const raw = { ...(ev as unknown as Record<string, unknown>) };
-      if (ev.type === "hit" && ev.target === ev.by) raw.selfHit = true; // 反弹自伤：target=by=自己，避免误读为敌人命中
+      if (ev.type === "hit") {
+        if (ev.target === ev.by) { raw.selfHit = true; this.auditAdd(match, ev.target, "selfHits"); this.auditAdd(match, ev.target, "hitsTaken"); }
+        else { this.auditAdd(match, ev.by, "hitsDealt"); this.auditAdd(match, ev.target, "hitsTaken"); }
+        match.hitTickBySeat.set(ev.target, match.sim.tick);
+      }
       match.events.push({ ...raw, seq: match.nextEventSeq++ } as SeqEvent);
+      this.notifyEventWaiters(match, ev);
     }
   }
 
@@ -1542,6 +1900,7 @@ export class Manager {
       winnerSeat: ranking[0]?.seat ?? null,
       winnerName: ranking[0]?.name ?? null,
       scores: this.buildScores(match),
+      audit: this.buildAudit(match),
       ...(nextPreview ? { nextRound: nextPreview } : {}),
     };
     match.roundResults.push({ ...payload });
@@ -1633,6 +1992,7 @@ export class Manager {
     match.plans.clear();
     match.lingers.clear();
     this.recordRound(match, reason, true, nextPreview);
+    this.notifyKindWaiters(match, "round_end");
     match.phase = "intermission";
     const now = Date.now();
     match.intermissionMinEndsAt = now + Math.min(2500, this.intermissionMs);
@@ -1698,6 +2058,7 @@ export class Manager {
           lingerCoveragePct: match.playingTicks > 0 ? Math.round(((match.lingerCoverageTicks.get(p.seat) ?? 0) / match.playingTicks) * 100) : 0,
           avgPlanLatencyMs: gaps.length ? Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length) : null,
           plansSubmitted: gaps.length,
+          audit: match.audit.get(p.seat) ?? {},
         };
       }),
     };
@@ -1719,6 +2080,8 @@ export class Manager {
       conn.lastEventSeq = 0;
     }
     this.lastResult = { payload, matchId: match.matchId, at: Date.now() };
+    this.notifyKindWaiters(match, "round_end");
+    this.notifyKindWaiters(match, "match_end");
     const timer = setTimeout(() => {
       if (this.lastResult?.matchId === match.matchId) this.lastResult = null;
     }, 15_000);

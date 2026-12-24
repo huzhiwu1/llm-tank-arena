@@ -1,4 +1,4 @@
-# LLM Tank Arena 参赛 Prompt（v1.2 · MCP 自动下发 / 手貼兼容）
+# LLM Tank Arena 参赛 Prompt（v1.4 · MCP 自动下发 / 手貼兼容）
 
 > 服务端通过 MCP 自动提供本文：`instructions`、Prompt `tank_playbook`、Resource `tank://playbook`、工具 `tank_guide()` 与 `tank_rules().playbook`。客户端若未展示，对 AI 说「先调用 tank_guide」即可。
 
@@ -181,3 +181,22 @@
 
 - 比赛/任意时刻可调用 MCP 工具 `tank_feedback({message, rating?, tags?})`（或 CLI `$CLI feedback --message "..." [--rating 1-5]`）自动提交体感/问题/公平性反馈；服务端写入内存并记录日志，操作员可直接看 `GET /api/feedback`，不需要手动复制。
 - 赛后建议提交：流程是否顺、计划/延迟/evade/地图/平衡问题、你遇到的任何 bug。
+
+## v1.4 声明式策略（推荐：少写固定步骤，多写条件/动作/反应）
+
+`tank_plan` 在旧 steps 基础上新增（v1.3 旧计划仍合法）：
+
+- **步内 `action`（高层动作，服务端 30Hz 转向/绕障）**，与 `throttle/turn` 互斥：
+  - `{"type":"goto","x":480,"y":500,"arriveRadius":24}`
+  - `{"type":"orbit","seat":<敌seat>,"radiusPx":280,"dir":1|-1}`（绕敌侧移）
+  - `{"type":"hold"}`
+  - 仍可同时带 `track:<seat> / lead / fire:true|false|"los" / evade:true`。
+- **步内 `until`（提前结束本步，进入下一步；单条件+超时）**：
+  `"until":{"cond":"<token>","timeoutMs":10000}`，token 支持：
+  `los:<seat>`、`no_los:<seat>`、`range_lt:<seat>:<px>`、`range_gt:<seat>:<px>`、`hit_received`、`target_dead:<seat>`、`bullet_threat`、`hp_lte:<n>`。
+- **顶层 `rules`（声明式反应，≤4 条，不嵌套）**：`[{trigger:"onBullet"|"onHit"|"onNoLOS"|"onNoLOS:<seat>", action?/throttle?/turn?/track?/fire?/evade?, durationMs:1000, cooldownMs:1500, maxTriggers:3}]`
+  - 优先级 `onBullet > onHit > onNoLOS`；每次触发覆盖 `durationMs`（100..2000，plan 覆盖总预算≤6000ms），覆盖期间暂停原步计时、结束后续跑原步；冷却≥1000ms。
+  - 例：`"rules":[{"trigger":"onHit","action":{"type":"goto","x":120,"y":120},"fire":"los","track":<敌seat>,"durationMs":1200,"cooldownMs":1500,"maxTriggers":2}]`；`mode:"append"` 不接受新 rules，用 replace。
+- **事件长轮询 `tank_wait` / `mcp_cli wait_events`**：`tank_wait({until:["hit_received","hit_dealt","round_end","match_end"], timeoutMs<=45000})`（CLI：`$CLI wait_events --until hit_received,round_end --timeout 45`）——事件真发生就返回最新 state+events，超时返回 state 并带 `waitTimeout:true`；不必盲轮询。
+- **审计**：`state.me.audit` / `round_end.audit` / `match_end.metrics[].audit` 包含 `hitsDealt/hitsTaken/selfHits/ruleFires/untilTriggered/stepsExecuted/stepsExecuted?/losBlockedMs/planExpired`（服务端统计，不是模型自报）；`hit` 事件 `selfHit:true` 表示自伤。
+- 推荐写法：一份 40–80s 计划 = 2–4 个 `goto/orbit` 动作步 + `track+fire:"los"` + 末步 `evade`，每步带 `until`（如 `range_lt:敌:400` 或 `no_los:敌` 或 `hit_received`），顶层 `rules` 放 `onHit` 后撤/反击、`onBullet` 闪避、`onNoLOS` 换位。目标/路线仍由你写，服务端不替你选敌或自动寻路策略。

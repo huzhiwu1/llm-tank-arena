@@ -22,6 +22,7 @@
 //                                     调用 tank_act；打印返回的状态 JSON
 //   leave                             调用 tank_leave
 //   feedback --message "..." [--rating 1-5]   调用 tank_feedback 自动提交体感/问题（服务端 /api/feedback 可查）
+//   wait_events [--until hit_received,hit_dealt,round_end,match_end] [--timeout 45]   v1.4 服务端事件长轮询 tank_wait（≤45s，超时返回 state+waitTimeout:true）
 //   raw --method <mcp method> [--params '<json>']   原始 JSON-RPC（调试）
 //
 // 环境变量：TANK_MCP（默认 http://127.0.0.1:3000/mcp）；--url 优先。
@@ -395,6 +396,13 @@ async function main() {
     case "leave":
       console.log(await callTool("tank_leave", {}));
       break;
+    case "wait_events": {
+      const toolArgs = {};
+      if (args.until !== undefined && args.until !== "true") toolArgs.until = String(args.until).split(",").map((x) => x.trim()).filter(Boolean);
+      if (args.timeout !== undefined && args.timeout !== "true") toolArgs.timeoutMs = Math.min(45000, Math.max(100, num(args.timeout, 45) * 1000));
+      console.log(await callTool("tank_wait", toolArgs));
+      break;
+    }
     case "feedback": {
       if (!args.message || args.message === "true") throw new Error("feedback requires --message <text>");
       const toolArgs = { message: String(args.message).slice(0, 2000) };

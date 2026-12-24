@@ -1,6 +1,6 @@
 // 规则常量（与 docs/RULES.md 同步）。所有模块只读引用，不在运行时修改。
 
-export const RULES_VERSION = "1.3";
+export const RULES_VERSION = "1.4";
 
 export const RULES = {
   rulesVersion: RULES_VERSION,
@@ -34,6 +34,20 @@ export const RULES = {
     selfHitBeforeFirstBounce: false,
   },
   wall: { indestructible: true, reflect: "specular" },
+  strategy: {
+    maxRules: 4,
+    ruleDurationMaxMs: 2000,
+    ruleCooldownMinMs: 1000,
+    ruleCooldownDefaultMs: 1500,
+    ruleMaxTriggers: 10,
+    ruleDefaultMaxTriggers: 3,
+    overlayBudgetMs: 6000,
+    untilTimeoutMaxMs: 30000,
+    untilTimeoutDefaultMs: 10000,
+    waypointTolPx: 24,
+    orbitRadiusPx: 280,
+    stuckTicks: 45,
+  },
   plan: {
     maxSteps: 24,
     stepMinMs: 100,
