@@ -85,6 +85,7 @@ interface PlanState {
   lastX: number;
   lastY: number;
   lastSelfDanger: boolean;
+  lastFireSuppressedReason: string;
   navPath?: Array<{ x: number; y: number }>;
   navKey?: string;
   navAtTick?: number;
@@ -472,6 +473,7 @@ export class Manager {
         lastX: match.sim.snapshot().tanks.find((t) => t.seat === seat)?.x ?? 0,
         lastY: match.sim.snapshot().tanks.find((t) => t.seat === seat)?.y ?? 0,
         lastSelfDanger: false,
+        lastFireSuppressedReason: "",
         untilTriggered: 0,
         lastStepEndReason: "",
         ruleFires: 0,
@@ -896,7 +898,7 @@ export class Manager {
       round: 1, totalRounds: RULES.maxRounds, phase: "preparing",
       readySeats: new Set(), readyDeadlineAt: Date.now() + RULES.readyTimeoutMs,
       countdownEndsAt: 0, intermissionEndsAt: 0, intermissionMinEndsAt: 0, intermissionDeadline: 0, lastIntermissionBroadcastAt: 0,
-      lingers: new Map(), evadeReadyAt: new Map(), coverageTicks: new Map(), activeCoverageTicks: new Map(), lingerCoverageTicks: new Map(), playingTicks: 0, planLatencyMs: new Map(), hitTickBySeat: new Map(), audit: new Map(players.map((p) => [p.seat, { hitsDealt: 0, hitsTaken: 0, selfHits: 0, shotsFired: 0, ruleFires: 0, untilTriggered: 0, stepsExecuted: 0, losBlockedMs: 0, planExpired: 0 }])), lastAttackerBySeat: new Map(), lastShotsFired: new Array(players.length).fill(0), lastShotInfo: new Map(), roundAuditBase: new Map(players.map((p) => [p.seat, {}])), roundStartedAt: Date.now(),
+      lingers: new Map(), evadeReadyAt: new Map(), coverageTicks: new Map(), activeCoverageTicks: new Map(), lingerCoverageTicks: new Map(), playingTicks: 0, planLatencyMs: new Map(), hitTickBySeat: new Map(), audit: new Map(players.map((p) => [p.seat, { hitsDealt: 0, hitsTaken: 0, selfHits: 0, shotsFired: 0, selfHitAvoided: 0, selfHitAvoidedShots: 0, selfDangerTicks: 0, ruleFires: 0, untilTriggered: 0, stepsExecuted: 0, losBlockedMs: 0, planExpired: 0 }])), lastAttackerBySeat: new Map(), lastShotsFired: new Array(players.length).fill(0), lastShotInfo: new Map(), roundAuditBase: new Map(players.map((p) => [p.seat, {}])), roundStartedAt: Date.now(),
       startedAt: Date.now(), lastTickAt: Date.now(),
       events: [], nextEventSeq: 1, ended: false, plans: new Map(), totals,
       forfeitedSeats: new Set(), roundResults: [], playingDurationMs: 0,
@@ -1156,7 +1158,8 @@ export class Manager {
       const aimDeg = this.slewTurretDeg(me, bearing);
       const sv = this.estimateSelfVel(me, step.throttle);
       lingerDanger = bulletSelfDanger(me, aimDeg, match.sim.walls, sv.vx, sv.vy);
-      if (step.avoidSelfHit && lingerDanger) { fire = false; this.auditAdd(match, seat, "selfHitAvoided"); }
+      if (lingerDanger) this.auditAdd(match, seat, "selfDangerTicks");
+      if (step.avoidSelfHit && lingerDanger) { fire = false; this.auditAdd(match, seat, "selfHitAvoided"); if ((me.cooldownMs ?? 0) <= TICK_MS) this.auditAdd(match, seat, "selfHitAvoidedShots"); }
       if (fire) match.lastShotInfo.set(seat, { tick: match.sim.tick, aimDeg: Math.round(aimDeg * 10) / 10, danger: lingerDanger, avoid: step.avoidSelfHit, action: "linger" });
     }
     let throttle = step.throttle;
@@ -1245,7 +1248,7 @@ export class Manager {
     plan.ticksRemaining = stepTicks(ns);
     plan.stepStartTick = match.sim.tick;
     plan.stuckTicks = 0;
-    plan.navKey = undefined; plan.navPath = undefined; plan.lastSelfDanger = false;
+    plan.navKey = undefined; plan.navPath = undefined; plan.lastSelfDanger = false; plan.lastFireSuppressedReason = "";
     const me = snap.tanks.find((t) => t.seat === seat);
     plan.lastX = me?.x ?? 0; plan.lastY = me?.y ?? 0;
     return true;
@@ -1353,14 +1356,16 @@ export class Manager {
     }
     let fireBool = fire === true;
     const selfVel = this.estimateSelfVel(me, throttle);
-    const extraMargin = step.action?.type === "orbit" ? 25 : 0;
     const selfDanger = (fireBool || step.fire === "los" || step.trackSeat !== undefined)
-      ? bulletSelfDanger(me, this.slewTurretDeg(me, aim.bearing), walls, selfVel.vx, selfVel.vy, extraMargin)
+      ? bulletSelfDanger(me, this.slewTurretDeg(me, aim.bearing), walls, selfVel.vx, selfVel.vy)
       : false;
-    if (!overlay) plan.lastSelfDanger = selfDanger;
+    if (!overlay) { plan.lastSelfDanger = selfDanger; plan.lastFireSuppressedReason = ""; }
+    if (selfDanger && (fireBool || step.fire === "los")) this.auditAdd(match, seat, "selfDangerTicks");
     if (fireBool && selfDanger && step.avoidSelfHit) {
       fireBool = false;
       this.auditAdd(match, seat, "selfHitAvoided");
+      if ((me.cooldownMs ?? 0) <= TICK_MS) this.auditAdd(match, seat, "selfHitAvoidedShots");
+      if (!overlay) plan.lastFireSuppressedReason = "selfDanger";
     }
     if (fireBool) match.lastShotInfo.set(seat, { tick: match.sim.tick, aimDeg: Math.round(aim.bearing * 10) / 10, danger: selfDanger, avoid: step.avoidSelfHit, action: step.action?.type ?? "legacy" });
     this.applyStepCommand(match, seat, { ...step, throttle, turn, turret: Math.round(aim.bearing * 10) / 10, fire: fireBool }, ticks);
@@ -1576,6 +1581,7 @@ export class Manager {
       lastStepEndReason: plan.lastStepEndReason,
       selfDanger: plan.lastSelfDanger,
       expiringSoon: plan.overlay ? false : Math.round(rem * TICK_MS) <= 5000,
+      fireSuppressedReason: plan.lastFireSuppressedReason || null,
     };
   }
 
@@ -1996,7 +2002,7 @@ export class Manager {
           seed: match.seed,
           note: "quick opener ~29s: goto inner flank point, then strafe zigzag + track+los+evade",
           steps: [
-            { durationMs: 3500, action: { type: "goto", x: target.x, y: target.y, arriveRadius: 28 }, track: enemySeat, fire: "los", evade: true },
+            { durationMs: 2000, action: { type: "goto", x: target.x, y: target.y, arriveRadius: 28 }, track: enemySeat, fire: "los", evade: true },
             { durationMs: 7000, throttle: 0.55, turn: 0.6, track: enemySeat, fire: "los", evade: true },
             { durationMs: 7000, throttle: 0.55, turn: -0.6, track: enemySeat, fire: "los", evade: true },
             { durationMs: 8000, throttle: 0.55, turn: 0.6, track: enemySeat, fire: "los", evade: true },

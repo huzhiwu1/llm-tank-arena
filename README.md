@@ -307,7 +307,7 @@ tests/                sim / strategy / server / pilot_calc 共 38 项
 | `TANK_HP` | `4` | 坦克血量（A/B 可设 3/4/5；非法值回退 4） |
 | `TANK_ROUND_MS` / `TANK_INTERMISSION_MS` / `TANK_COUNTDOWN_MS` / `TANK_ROUND_PREP_MS` | 规则默认 | 仅测试/调试用（会改变实际规则下发） |
 
-更多文档：[架构 ARCHITECTURE](docs/ARCHITECTURE.md) · [AI 控制坦克](docs/AI_CONTROL.md) · [全流程 FLOWS](docs/FLOWS.md) · [产品 PRD](docs/PRD.md) · [规则](docs/RULES.md) · [工程](docs/ENGINEERING.md) · [Playbook](docs/PROMPT.md) · [实测与演进](docs/PILOT.md)
+更多文档：[架构 ARCHITECTURE](docs/ARCHITECTURE.md) · [AI 控制坦克](docs/AI_CONTROL.md) · [全流程 FLOWS](docs/FLOWS.md) · [产品 PRD](docs/PRD.md) · [规则](docs/RULES.md) · [工程](docs/ENGINEERING.md) · [Playbook](docs/PROMPT.md) · [实测与演进](docs/PILOT.md) · [产品决策记录](docs/DECISIONS.md)
 
 ---
 

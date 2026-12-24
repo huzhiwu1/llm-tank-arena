@@ -144,7 +144,7 @@ export function actionSteer(action: StrategyAction, ctx: StrategyCtx): { throttl
     const tx = action.x ?? me.x, ty = action.y ?? me.y;
     const dx = tx - me.x, dy = ty - me.y;
     const dist = Math.hypot(dx, dy);
-    if (dist <= (action.arriveRadius ?? 24)) return { throttle: 0.28, turn: 0.55, done: false }; // micro-strafe near arrival instead of sitting target
+    if (dist <= (action.arriveRadius ?? 24)) return { throttle: 0, turn: 0, done: true };
     const desired = ((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360;
     const st = steerDelta(me, desired);
     // simple forward probe: if blocked ahead, pick side
@@ -213,7 +213,7 @@ function rayRect(px: number, py: number, dx: number, dy: number, x0: number, y0:
 }
 
 /** Ray from tank along bearing with specular bounces; true if a bounced bullet would hit self. */
-export function bulletSelfDanger(me: TankState, bearingDeg: number, walls: Wall[], vx = 0, vy = 0, extraMargin = 0): boolean {
+export function bulletSelfDanger(me: TankState, bearingDeg: number, walls: Wall[], vx = 0, vy = 0): boolean {
   const maxDist = RULES.bullet.maxDistancePx;
   const maxB = RULES.bullet.maxBounces;
   const rad = (bearingDeg * Math.PI) / 180;
@@ -249,9 +249,7 @@ export function bulletSelfDanger(me: TankState, bearingDeg: number, walls: Wall[
       let tau = relV2 > 1e-9 ? -(relX0 * relVx + relY0 * relVy) / relV2 : 0;
       tau = Math.max(0, Math.min(tSeg, tau));
       const closestX = relX0 + relVx * tau, closestY = relY0 + relVy * tau;
-      // conservative margin grows with flight time: covers curved orbit/snake movement after firing
-      const tAbs = t0 + tau;
-      const margin = RULES.tank.radius + RULES.bullet.radius + 20 + extraMargin + Math.min(80, Math.max(0, tAbs) * 45);
+      const margin = RULES.tank.radius + RULES.bullet.radius + 20;
       if (Math.hypot(closestX, closestY) <= margin) return true;
     }
     traveled += seg;
