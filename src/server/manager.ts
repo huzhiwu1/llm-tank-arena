@@ -52,6 +52,8 @@ interface PlanStep {
   trackSeat?: number;
   /** trackSeat 时是否计算 180px/s 弹道提前量（默认 true） */
   lead?: boolean;
+  /** 可选：服务端 30Hz 检测 1.2s 内来袭子弹并临时横向闪避（模型写在计划里的规避规则） */
+  evade?: boolean;
 }
 
 interface PlanState {
@@ -488,13 +490,14 @@ export class Manager {
       else return { ok: false, code: "invalid_plan", error: `steps[${i}].fire 必须是 boolean 或 "los"` };
       if (fireVal === "los" && !hasTrack) return { ok: false, code: "invalid_plan", error: `steps[${i}].fire="los" 需要同时提供 track` };
       if (o.lead !== undefined && typeof o.lead !== "boolean") return { ok: false, code: "invalid_plan", error: `steps[${i}].lead 必须是布尔` };
+      if (o.evade !== undefined && typeof o.evade !== "boolean") return { ok: false, code: "invalid_plan", error: `steps[${i}].evade 必须是布尔` };
       if (typeof o.durationMs !== "number" || !Number.isFinite(o.durationMs)) return { ok: false, code: "invalid_plan", error: `steps[${i}].durationMs 必须是有限数字` };
       const maxMs = isReaction ? RULES.plan.reactionMaxMs : RULES.plan.stepMaxMs;
       const durationMs = Math.round(clampNum(o.durationMs, RULES.plan.stepMinMs, maxMs));
       if (isReaction) reactionDurationMs += durationMs;
       const throttle = clampNum(o.throttle, RULES.command.throttle[0], RULES.command.throttle[1]);
       const turn = clampNum(o.turn, RULES.command.turn[0], RULES.command.turn[1]);
-      steps.push({ durationMs, throttle, turn, turret, fire: fireVal, ...(hasTrack ? { trackSeat, lead: o.lead !== false } : {}) });
+      steps.push({ durationMs, throttle, turn, turret, fire: fireVal, ...(hasTrack ? { trackSeat, lead: o.lead !== false } : {}), ...(o.evade === true ? { evade: true } : {}) });
       total += durationMs;
     }
     if (reactionDurationMs > RULES.plan.reactionMaxMs) {
@@ -782,7 +785,49 @@ export class Manager {
   }
 
   private isReactiveStep(step: PlanStep): boolean {
-    return step.trackSeat !== undefined || step.fire === "los";
+    return step.trackSeat !== undefined || step.fire === "los" || step.evade === true;
+  }
+
+  private pointSafe(mapWalls: Wall[], x: number, y: number, margin: number): boolean {
+    if (x < margin || x > RULES.arena.width - margin || y < margin || y > RULES.arena.height - margin) return false;
+    for (const w of mapWalls) {
+      const nx = clampNum(x, w.x, w.x + w.w);
+      const ny = clampNum(y, w.y, w.y + w.h);
+      if (Math.hypot(x - nx, y - ny) < margin) return false;
+    }
+    return true;
+  }
+
+  private evadeMovement(match: ActiveMatch, snap: SimSnapshot, me: TankState): { throttle: number; turn: number } | null {
+    let threat: { x: number; y: number; vx: number; vy: number; dist: number } | null = null;
+    for (const b of snap.bullets) {
+      const rvx = b.vx, rvy = b.vy;
+      const speed2 = rvx * rvx + rvy * rvy;
+      if (speed2 < 1) continue;
+      const rx = b.x - me.x, ry = b.y - me.y;
+      let t = -(rx * rvx + ry * rvy) / speed2;
+      if (t < 0) t = 0;
+      if (t > 1.25) continue;
+      const cx = rx + rvx * t, cy = ry + rvy * t;
+      const miss = Math.hypot(cx, cy);
+      if (miss <= RULES.tank.radius + RULES.bullet.radius + 12) {
+        threat = { x: b.x, y: b.y, vx: rvx, vy: rvy, dist: miss };
+        break;
+      }
+    }
+    if (!threat) return null;
+    // 垂直于子弹速度方向横移；选择更安全/更靠场内的一侧
+    const perpX = -threat.vy, perpY = threat.vx;
+    const len = Math.hypot(perpX, perpY) || 1;
+    const ux = perpX / len, uy = perpY / len;
+    const ahead = 90;
+    const sideA = this.pointSafe(match.sim.walls, me.x + ux * ahead, me.y + uy * ahead, RULES.tank.radius + 6);
+    const sideB = this.pointSafe(match.sim.walls, me.x - ux * ahead, me.y - uy * ahead, RULES.tank.radius + 6);
+    const sign = sideA || !sideB ? 1 : -1;
+    const desired = normDeg((Math.atan2(uy * sign, ux * sign) * 180) / Math.PI);
+    let diff = desired - me.hullDeg;
+    diff = ((diff + 540) % 360) - 180;
+    return { throttle: 1, turn: clampNum(diff / 45, -1, 1) };
   }
 
   private applyReactiveStep(match: ActiveMatch, seat: number, step: PlanStep, snap?: SimSnapshot): void {
@@ -817,7 +862,13 @@ export class Manager {
       }
     }
     const fire = step.fire === "los" ? visible : step.fire;
-    this.applyStepCommand(match, seat, { ...step, turret: Math.round(bearing * 10) / 10, fire }, Math.max(1, stepTicks(step)));
+    let throttle = step.throttle;
+    let turn = step.turn;
+    if (step.evade) {
+      const ev = this.evadeMovement(match, s, me);
+      if (ev) { throttle = ev.throttle; turn = ev.turn; }
+    }
+    this.applyStepCommand(match, seat, { ...step, throttle, turn, turret: Math.round(bearing * 10) / 10, fire }, Math.max(1, stepTicks(step)));
   }
 
   private updateReactivePlans(match: ActiveMatch): void {
@@ -1042,6 +1093,7 @@ export class Manager {
       wallGrid: this.buildWallGrid(match),
       events,
     };
+    msg.walls = match.sim.walls;
     if (snap.walls) msg.walls = snap.walls;
     return msg;
   }
@@ -1159,9 +1211,9 @@ export class Manager {
       objective:
         `三局制（每局 ${Math.round(this.roundMs / 1000)} 秒，中间 ${Math.round(this.intermissionMs / 1000)} 秒休息换新地图/新出生点）：每局名次积分 = 参赛人数 − 名次（如 2 人局 1/0 分，4 人局 3/2/1/0 分）；三局总积分最高者胜，同分依次比总击杀、总伤害、种子哈希；单局超时存活者名次依次比击杀→对他人伤害→剩余 HP→种子哈希（主动交战优先于无伤躲藏）。每局全部坦克 HP 重置为 3、开局无冷却。`, 
       plan:
-        "每次思考提交一份「限时计划」：tank_plan({reaction?:[{durationMs,throttle,turn,turret,fire}...], steps?:[...], note?, mode?})，或 WS 发送 {type:'plan',...}。reaction（1–2 步、总量≤2000ms）会立即打断旧计划并执行，随后 steps 接上（reaction+plan 模式）；steps 每步 100–8000ms、含 reaction 最多 12 步、单次总时长 ≤24000ms；服务端按 30Hz 顺序执行，执行完自动安全停火。默认 mode='replace' 立即覆盖旧计划（回执 discardedRemainingMs）；想接着当前计划后面执行用 mode='append'（回执 startsInMs；当前剩余+追加后 ≤24 步 / ≤48000ms，超限返回 plan_too_long）。计划时长应覆盖你下一次思考的时间（如思考 8s 就写 8–10s 计划），计划执行期间你可继续思考下一份计划；世界永不暂停。单步兼容接口 tank_act(...,ttlMs) 等价 1 步计划（TTL 100–8000ms，默认 4000）。",
+        "每轮写一份 25–42s 限时计划覆盖你的下一次思考（单次最多 16 步、总时长≤45000ms；append 待执行≤32 步/≤90000ms；reaction 1–2 步/≤2000ms 立即打断）。tank_plan({reaction?, steps?, note?, mode?, round?, seed?})；强烈建议带 round/seed，换图后旧计划会被 stale_plan 拒绝。默认 replace 覆盖旧计划（回执 discardedRemainingMs）；想接在旧计划后用 mode:'append'（回执 startsInMs）。步骤字段 throttle/turn/durationMs + turret 或 track:seat（30Hz 跟踪，lead 默认 true 弹道提前量）+ fire:true/false/'los'（有清晰≤720px 弹道才开火）+ evade:true（检测来袭子弹横向闪避）；移动/目标/切换均由你写。建议末尾放 8s track+fire:'los' 兜底步避免到期空转；计划结束自动安全停火但不判负。",
       controls:
-        "每步字段：throttle -1..1（前进 150 / 倒车 90 px/s，加速度 300）；turn -1..1（车体角速度 ±180°/s；正值顺时针增加 hullDeg，负值逆时针）；turret 0..360 绝对目标角（提供 track 时可省略）；可写 track:<seat> 让服务端 30Hz 持续把炮塔指向该对手（lead 默认 true 自动算 180px/s 弹道提前量），fire 可为 true/false/'los'（'los' 仅当跟踪目标有清晰弹道且距离≤720 时开火）；turret 0..360 绝对目标角（0°=右，顺时针，90°=下；炮塔 360°/s 最短弧）；fire 布尔（冷却 1500ms，按住会按冷却连发；移动/转向中可开火）。",
+        "每步字段：throttle -1..1（前进 150 / 倒车 90 px/s，加速度 300）；turn -1..1（车体角速度 ±180°/s；正值顺时针增加 hullDeg，负值逆时针）；turret 0..360 绝对目标角（提供 track 时可省略）；可写 track:<seat> 让服务端 30Hz 持续把炮塔指向该对手（lead 默认 true 自动算 180px/s 弹道提前量），fire 可为 true/false/'los'（'los' 仅当跟踪目标有清晰弹道且距离≤720 时开火）；turret 0..360 绝对目标角（0°=右，顺时针，90°=下；炮塔 360°/s 最短弧）；fire 可为 true/false/'los'（'los' 仅当 track 目标有清晰弹道且距离≤720px 时开火）；evade:true 可在该步检测来袭子弹并自动横移闪避（仍由模型决定是否启用）；冷却 1500ms，按住会按冷却连发；移动/转向中可开火。",
       rules:
         "子弹 180 px/s、伤害 1；累计总路径 720px（所有反弹段也计入，反弹不重置）或反弹 4 次先到消失；所有墙体/边界不可破坏且按镜面反射（入射角=反射角：竖直面翻 vx、水平面翻 vy、角点双翻）；子弹首次反弹前不会击中发射者，首次反弹后可以击中任何人（包括发射者自己，自伤 1 HP）；坦克被墙阻挡可贴墙滑动。",
       timeAndInfo:

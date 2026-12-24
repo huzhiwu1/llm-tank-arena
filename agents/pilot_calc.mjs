@@ -581,14 +581,14 @@ function main() {
   const state = readState(args);
   const map = buildMap(state.wallGrid);
   if (cmd === "path") {
-    const from = parsePoint(args.from);
+    const from = args.from ? parsePoint(args.from) : { x: state.me.x, y: state.me.y };
     const to = parsePoint(args.to);
     const res = findPath(map, from, to);
     console.log(JSON.stringify(res ? { found: true, lengthPx: res.lengthPx, nodes: res.nodes, clearance: res.clearance, path: res.path } : { found: false }));
     return;
   }
   if (cmd === "los") {
-    const a = parsePoint(args.from);
+    const a = args.from ? parsePoint(args.from) : { x: state.me.x, y: state.me.y };
     const b = parsePoint(args.to);
     const inflate = Number(args.inflate ?? LOS_INFLATE);
     const fromClear = pointClear(map, a.x, a.y, inflate);

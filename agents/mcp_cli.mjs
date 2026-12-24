@@ -4,6 +4,7 @@
 //
 // 用法：
 //   node agents/mcp_cli.mjs --state /tmp/playerA.json [--url http://<LAN-IP>:3000/mcp] <command> [...]
+//   注：会话实际存于 /tmp/playerA.json.mcp-session.json；--state 基名可同时用于保存 observe/plan 输出的 state JSON，不会互相覆盖。
 // commands:
 //   init                              初始化会话并打印 server instructions（含完整 playbook）
 //   guide                             调用 tank_guide（完整玩法 Prompt）
@@ -11,9 +12,10 @@
 //   join --name <name> [--model <m>]  调用 tank_join
 //   observe                           调用 tank_observe
 //   ready [--timeout 60]              调用 tank_ready 确认就绪，并自动阻塞到 playing 的第一个 state（或 match_end）
-//   plan --file <plan.json>            提交限时计划（tank_plan）：{reaction?:[[step...]], steps?:[[step...]], note?, mode?:"replace"|"append"}
-//                                     每步 {durationMs,throttle,turn,turret,fire}；reaction ≤2 步/≤2000ms 立即打断；steps 单次总时长≤12000ms
-//                                     默认 replace 覆盖旧计划；append 接在当前计划后（队列≤24 步/≤24000ms）；注意：不是自动代打，计划内容由 LLM 自己写
+//   plan --file <plan.json>            提交限时计划（tank_plan）：{reaction?:[...], steps?:[...], note?, mode?:"replace"|"append", round?, seed?}
+//                                     每步 {durationMs(100..8000),throttle,turn,turret|track,lead?,fire:boolean|"los",evade?}；reaction ≤2步/≤2000ms 立即打断；
+//                                     单次 ≤16 步/总时长≤45000ms；默认 replace 覆盖；append 接在后面（待执行 ≤32步/≤90000ms）；计划必须由 LLM 自己设计
+//                                     建议每份计划 25–42s（覆盖思考延迟），末尾放 track+fire:"los" 的 8s 兜底，按 events 加 evade/撤退步
 //   wait [--timeout 120] [--interval 500]   轮询 tank_observe，直到返回 ready_check/state/match_end/match_canceled（或超时）
 //   act --throttle <n> --turn <n> --turret <deg> --fire <true|false> [--ttl 1500]
 //                                     调用 tank_act；打印返回的状态 JSON
@@ -43,7 +45,10 @@ function parseArgs(argv) {
 }
 
 const args = parseArgs(process.argv.slice(2));
-const statePath = typeof args.state === "string" ? args.state : null;
+const stateArg = typeof args.state === "string" ? args.state : null;
+// 会话认证文件与用户保存的 state.json 分离，避免 `observe > /tmp/foo.json` 覆盖 MCP 会话（v1.3 修复）
+const statePath = stateArg ? `${stateArg}.mcp-session.json` : null;
+const legacyStatePath = stateArg;
 const command = args._[0] ?? "help";
 const url = args.url || process.env.TANK_MCP || "http://127.0.0.1:3000/mcp";
 
@@ -57,6 +62,14 @@ function loadState() {
   try {
     return JSON.parse(readFileSync(statePath, "utf8"));
   } catch {
+    // migrate legacy session stored in the base --state file (only if it looks like a session)
+    try {
+      const legacy = JSON.parse(readFileSync(legacyStatePath, "utf8"));
+      if (legacy && typeof legacy.sid === "string" && legacy.url) {
+        saveState(legacy);
+        return legacy;
+      }
+    } catch { /* ignore */ }
     return null;
   }
 }

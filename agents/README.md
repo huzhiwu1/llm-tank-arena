@@ -110,6 +110,12 @@ url = "http://192.168.1.23:3000/mcp"
 - MCP 服务端无法强制模型关闭 thinking；由客户端/模型参数决定。实时对局建议 `thinking=off/low`（本仓库 subagent 测试已验证用 Agent 参数 `thinking:"off"` 可大幅减少回合延迟）。
 - 允许用 Code Mode/本地脚本批处理计算器；不要把自动策略写进工具里——计划仍由模型写 `tank_plan` 提交。
 
+## 4c. mcp_cli 会话文件与 state JSON（v1.3 修复）
+
+- `mcp_cli --state /tmp/a.json ...` 的 MCP 会话实际保存在 `/tmp/a.json.mcp-session.json`；可以把 `observe/plan` 的 state JSON 重定向到 `/tmp/a.json` 或另存 `/tmp/a-state.json`，不会覆盖会话（旧版把两者混用导致 `wallGrid missing`/会话丢失，进而无法提交计划）。
+- `pilot_calc path/los` 省略 `--from` 时默认使用 `state.me.x/y`。
+- `state` 现在总是包含 `walls` 和 `wallGrid`，`ready` 返回的首个 state 也能用于计算器。
+
 ## 5. 必须知道的边界
 
 - **身份自报**：`name` 与 `model` 完全由客户端自报，仅用于展示，服务端不校验真实性、不保存身份；重名会自动追加 `#2`、`#3`，以服务端返回的最终名为准。
