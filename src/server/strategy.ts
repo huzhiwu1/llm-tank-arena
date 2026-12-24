@@ -246,7 +246,7 @@ export function bulletSelfDanger(me: TankState, bearingDeg: number, walls: Wall[
     }
     traveled += seg;
     if (traveled >= maxDist - 1 || !Number.isFinite(bestT)) return false;
-    x += dx * (seg + 0.1); y += dy * (seg + 0.1);
+    x = x + dx * seg - dx * 0.1; y = y + dy * seg - dy * 0.1;
     if (hitX) dx = -dx;
     if (hitY) dy = -dy;
     bounces += 1;
@@ -311,12 +311,24 @@ export function findGotoPath(walls: Wall[], sx: number, sy: number, gx: number, 
   const pts = cells.map((i) => ({ x: ((i % cols) + 0.5) * CELL, y: (Math.floor(i / cols) + 0.5) * CELL }));
   // smooth: keep only farthest directly line-clear waypoints
   const out: Array<{ x: number; y: number }> = [];
+  const full = [...pts, { x: gx, y: gy }];
   let from = { x: sx, y: sy };
-  for (let k = 0; k < pts.length - 1; k++) {
-    if (k === 0) continue;
-    const nxt = pts[k + 1]!;
-    if (!lineClear(walls, from.x, from.y, nxt.x, nxt.y, RULES.tank.radius + 3)) { out.push(pts[k]!); from = pts[k]!; }
+  let i = 0;
+  while (i < full.length - 1) {
+    let j = i + 1;
+    // skip intermediate points while direct line stays clear (but respect tolerance)
+    while (j + 1 < full.length && lineClear(walls, from.x, from.y, full[j + 1]!.x, full[j + 1]!.y, RULES.tank.radius + 3)) j++;
+    const nxt = full[j]!;
+    if (!lineClear(walls, from.x, from.y, nxt.x, nxt.y, RULES.tank.radius + 3) && j < full.length - 1) {
+      // cannot even reach nxt: fall back to grid neighbor step
+      const fallback = full[i] && i > 0 ? full[i]! : pts[Math.min(1, pts.length - 1)]!;
+      if (!out.length || Math.hypot(fallback.x - out[out.length - 1]!.x, fallback.y - out[out.length - 1]!.y) > 1) out.push(fallback);
+      from = fallback;
+      i = Math.min(full.length - 1, i + 1);
+      continue;
+    }
+    out.push(nxt); from = nxt; i = j;
   }
-  if (pts.length > 1) out.push({ x: gx, y: gy });
+  if (!out.length || Math.hypot(out[out.length - 1]!.x - gx, out[out.length - 1]!.y - gy) > 1) out.push({ x: gx, y: gy });
   return out;
 }

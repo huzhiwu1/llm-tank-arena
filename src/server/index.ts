@@ -257,6 +257,9 @@ function registerMcpTools(server: McpServer, agentKey: string): void {
               lead: z.boolean().optional().describe("with track: intercept lead (default true)"),
               fire: z.union([z.boolean(), z.literal("los")]).optional().describe("true/false (default false) or 'los' (needs track)"),
               evade: z.boolean().optional().describe("if true: sidestep incoming bullets (2000ms cooldown; state.me.dodgeReadyInMs)"),
+              avoidSelfHit: z.boolean().optional().describe("suppress firing if bounce ray could hit self"),
+              action: z.object({ type: z.enum(["hold", "goto", "orbit"]), x: z.number().optional(), y: z.number().optional(), arriveRadius: z.number().optional(), seat: z.number().int().optional(), radiusPx: z.number().optional(), dir: z.union([z.literal(1), z.literal(-1)]).optional() }).optional(),
+              until: z.object({ cond: z.string(), timeoutMs: z.number().optional() }).optional(),
             }),
           )
           .optional()

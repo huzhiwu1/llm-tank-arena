@@ -670,10 +670,12 @@ export class Manager {
       const seat = s?.matchSeat ?? -1;
       const kinds: string[] = [ev.type];
       if (ev.type === "hit") {
-        kinds.push("hit_received", "hit_dealt");
+        if (ev.target === seat) kinds.push("hit_received");
+        if (ev.by === seat) kinds.push("hit_dealt");
         if (ev.target === seat && ev.by === seat) kinds.push("self_hit");
       } else if (ev.type === "destroyed") {
-        kinds.push("you_died", "kill");
+        if (ev.target === seat) kinds.push("you_died");
+        if (ev.by === seat) kinds.push("kill");
       }
       if (kinds.some((k) => w.until.has(k))) {
         // delay microtask so events are all recorded before observe consumes them
@@ -1108,7 +1110,11 @@ export class Manager {
         visible = !blocked && dist <= RULES.bullet.maxDistancePx - 8 && dist >= 40;
       }
     }
-    const fire = step.fire === "los" ? visible : step.fire;
+    let fire = step.fire === "los" ? visible : step.fire;
+    if (fire === true && step.avoidSelfHit) {
+      const aimDeg = this.slewTurretDeg(me, bearing);
+      if (bulletSelfDanger(me, aimDeg, match.sim.walls)) fire = false;
+    }
     let throttle = step.throttle;
     let turn = step.turn;
     if (step.evade) {
@@ -1156,6 +1162,7 @@ export class Manager {
         durationMs: 1000, throttle: 0, turn: 0, turret: last.turret, fire: last.fire === "los" ? "los" : false,
         ...(last.trackSeat !== undefined ? { trackSeat: last.trackSeat, lead: last.lead } : {}),
         ...(last.evade ? { evade: true } : {}),
+        ...(last.avoidSelfHit ? { avoidSelfHit: true } : {}),
       });
     } else {
       match.lingers.delete(seat);
@@ -1228,12 +1235,14 @@ export class Manager {
           plan.navKey = key; plan.navAtTick = match.sim.tick;
         }
         if (plan.navPath && plan.navPath.length && !lineClear(walls, me.x, me.y, gx, gy, RULES.tank.radius + 3)) {
-          let target = plan.navPath[0]!;
+          let target: { x: number; y: number } | null = null;
           for (const pt of plan.navPath) {
             if (lineClear(walls, me.x, me.y, pt.x, pt.y, RULES.tank.radius + 3)) target = pt; else break;
           }
-          const isGoal = Math.abs(target.x - gx) < 1 && Math.abs(target.y - gy) < 1;
-          action = { ...action, x: target.x, y: target.y, arriveRadius: isGoal ? action.arriveRadius : 14 };
+          if (target) {
+            const isGoal = Math.abs(target.x - gx) < 1 && Math.abs(target.y - gy) < 1;
+            action = { ...action, x: target.x, y: target.y, arriveRadius: isGoal ? action.arriveRadius : 14 };
+          }
         }
       }
       const st = actionSteer(action, ctx);
@@ -1258,8 +1267,10 @@ export class Manager {
       if (!aim.visible && aim.hasTarget && !overlay) this.auditAdd(match, seat, "losBlockedMs", Math.round(TICK_MS));
     }
     let fireBool = fire === true;
-    const selfDanger = (fireBool || step.fire === "los" || step.trackSeat !== undefined) ? bulletSelfDanger(me, aim.bearing, walls) : false;
-    plan.lastSelfDanger = selfDanger;
+    const selfDanger = (fireBool || step.fire === "los" || step.trackSeat !== undefined)
+      ? bulletSelfDanger(me, this.slewTurretDeg(me, aim.bearing), walls)
+      : false;
+    if (!overlay) plan.lastSelfDanger = selfDanger;
     if (fireBool && selfDanger && step.avoidSelfHit) {
       fireBool = false;
       this.auditAdd(match, seat, "selfHitAvoided");
@@ -1369,6 +1380,13 @@ export class Manager {
     this.applyStepCommand(match, seat, step, ticks);
   }
 
+  private slewTurretDeg(me: TankState, desiredDeg: number): number {
+    const maxStep = RULES.tank.turretTurnDegPerSec / RULES.tickHz;
+    let diff = normDeg(desiredDeg) - me.turretDeg;
+    diff = ((diff + 540) % 360) - 180;
+    return normDeg(me.turretDeg + clampNum(diff, -maxStep, maxStep));
+  }
+
   private stopSeat(match: ActiveMatch, seat: number, lastTurret = 0): void {
     match.sim.applyCommand(seat, { throttle: 0, turn: 0, turret: lastTurret, fire: false, ttlMs: 100 });
   }
@@ -1384,6 +1402,7 @@ export class Manager {
         plan.ticksRemaining = stepTicks(step);
         plan.stepStartTick = match.sim.tick;
         plan.stuckTicks = 0;
+        plan.navKey = undefined; plan.navPath = undefined; plan.navAtTick = undefined; plan.lastSelfDanger = false;
         if (this.isReactiveStep(step)) this.applyReactiveStep(match, seat, step, match.sim.snapshot());
         else this.applyStep(match, seat, step, plan.ticksRemaining);
       } else {
@@ -1395,6 +1414,7 @@ export class Manager {
             durationMs: 1000, throttle: 0, turn: 0, turret: last.turret, fire: last.fire,
             ...(last.trackSeat !== undefined ? { trackSeat: last.trackSeat, lead: last.lead } : {}),
             ...(last.evade ? { evade: true } : {}),
+            ...(last.avoidSelfHit ? { avoidSelfHit: true } : {}),
           });
         } else {
           match.lingers.delete(seat);

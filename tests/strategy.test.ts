@@ -38,6 +38,8 @@ test("strategy: action parsing & steering", () => {
 test("strategy: boundary bounce self-danger detected", () => {
   const nearRight = { ...me, x: 930, y: 480, hullDeg: 0, turretDeg: 0 } as TankState;
   assert.equal(bulletSelfDanger(nearRight, 0, []), true);
-  const away = { ...me, x: 200, y: 480, hullDeg: 0 } as TankState;
-  assert.equal(bulletSelfDanger(away, 180, []), false);
+  const center = { ...me, x: 480, y: 480, hullDeg: 0 } as TankState;
+  assert.equal(bulletSelfDanger(center, 180, []), false);
+  const wallBounce = bulletSelfDanger({ ...me, x: 60, y: 480 } as TankState, 0, [{ x: 100, y: 440, w: 20, h: 80, type: "steel", hp: Infinity } as unknown as Wall]);
+  assert.equal(wallBounce, true);
 });
