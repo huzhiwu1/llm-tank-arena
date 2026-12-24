@@ -7,7 +7,7 @@ import { networkInterfaces } from "node:os";
 import { RULES, RULES_VERSION, STATE_EVERY_TICKS, TICK_MS } from "../rules.ts";
 import type { EndReason, PlayerInfo, RankingEntry, SimEvent, SimSnapshot, TankState, Wall } from "../types.ts";
 import { Simulation, fnv1a32 } from "../sim/index.ts";
-import { parseCondition, evalCondition, parseAction, actionSteer, losClear, segmentHitsWall, bulletSelfDanger, findGotoPath, lineClear, type StrategyAction, type Cond, type StrategyCtx } from "./strategy.ts";
+import { parseCondition, evalCondition, parseAction, actionSteer, losClear, segmentHitsWall, bulletSelfDanger, findGotoPath, lineClear, pointSafe, type StrategyAction, type Cond, type StrategyCtx } from "./strategy.ts";
 
 export const COLORS = [
   "#63d8ff", "#ffb347", "#b388ff", "#7dff8a", "#ff6b9d", "#ffe066",
@@ -58,6 +58,7 @@ interface PlanStep {
   action?: StrategyAction;
   until?: StepUntil;
   avoidSelfHit?: boolean;
+  keepAim?: boolean;
 }
 interface PlanRule {
   trigger: "onBullet" | "onHit" | "onNoLOS";
@@ -133,6 +134,7 @@ interface ActiveMatch {
   audit: Map<number, Record<string, number>>;
   lastAttackerBySeat: Map<number, number>;
   lastShotsFired: number[];
+  lastShotInfo: Map<number, { tick: number; aimDeg: number; danger: boolean; avoid?: boolean; action?: string }>;
   roundAuditBase: Map<number, Record<string, number>>;
   roundStartedAt: number;
   startedAt: number;
@@ -222,6 +224,7 @@ export class Manager {
   private waiters: Array<{ key: string; match: ActiveMatch; until: Set<string>; resolve: (v: Record<string, unknown>) => void; timer: NodeJS.Timeout }> = [];
   private lastAuditBySeat: Map<number, Record<string, number>> = new Map();
   private lastSeatByKey: Map<string, number> = new Map();
+  private lastContextByKey: Map<string, { at: number; matchId: string; round: number; audit: Record<string, number>; totalRounds: number }> = new Map();
 
   constructor(opts?: { port?: number }) {
     this.port = opts?.port ?? Number(process.env.PORT ?? 3000);
@@ -329,6 +332,7 @@ export class Manager {
     s.pendingResult = null;
     s.pendingNotice = null;
     s.matchSeat = undefined;
+    this.lastContextByKey.delete(key);
     s.startDelivered = false;
     s.readyCheckDelivered = false;
     s.lastRoundDelivered = 0;
@@ -571,7 +575,7 @@ export class Manager {
     if (o.turret !== undefined) {
       if (typeof o.turret !== "number" || !Number.isFinite(o.turret)) return { ok: false, code: "invalid_plan", error: `${label}.turret 必须是有限数字` };
       turret = normDeg(o.turret);
-    } else if (!hasTrack && !action) return { ok: false, code: "invalid_plan", error: `${label} 必须提供 action / track / turret 之一` };
+    } else if (!hasTrack && !action && o.evade !== true) return { ok: false, code: "invalid_plan", error: `${label} 必须提供 action / track / turret 之一（或仅 evade:true 表示原地闪避）` };
     let fireVal: boolean | "los";
     if (o.fire === undefined) fireVal = false;
     else if (typeof o.fire === "boolean") fireVal = o.fire;
@@ -598,8 +602,9 @@ export class Manager {
     }
     const throttle = clampNum(typeof o.throttle === "number" ? o.throttle : 0, RULES.command.throttle[0], RULES.command.throttle[1]);
     const turn = clampNum(typeof o.turn === "number" ? o.turn : 0, RULES.command.turn[0], RULES.command.turn[1]);
+    const keepAim = !hasTrack && !action && o.turret === undefined && o.evade === true;
     const avoidSelf = o.avoidSelfHit === true || (o.avoidSelfHit === undefined && (fireVal === "los" || fireVal === true));
-    return { ok: true, step: { durationMs, throttle, turn, turret, fire: fireVal, ...(hasTrack ? { trackSeat, lead: o.lead !== false } : {}), ...(o.evade === true ? { evade: true } : {}), ...(action ? { action } : {}), ...(until ? { until } : {}), ...(avoidSelf ? { avoidSelfHit: true } : {}), ...(o.avoidSelfHit === false ? { avoidSelfHit: false } : {}) } };
+    return { ok: true, step: { durationMs, throttle, turn, turret, fire: fireVal, ...(hasTrack ? { trackSeat, lead: o.lead !== false } : {}), ...(o.evade === true ? { evade: true } : {}), ...(action ? { action } : {}), ...(until ? { until } : {}), ...(avoidSelf ? { avoidSelfHit: true } : {}), ...(o.avoidSelfHit === false ? { avoidSelfHit: false } : {}), ...(keepAim ? { keepAim: true } : {}) } };
   }
 
   private parsePlan(raw: unknown): { ok: true; steps: PlanStep[]; note: string; totalDurationMs: number; reactionSteps: number; reactionDurationMs: number; rules: PlanRule[] } | { ok: false; code: string; error: string } {
@@ -828,16 +833,19 @@ export class Manager {
 
   getFeedbackContext(key: string): Record<string, unknown> {
     const s = this.sessions.get(key);
-    const matchId = this.activeMatch?.matchId ?? this.lastResult?.matchId ?? null;
     const seat = s?.matchSeat ?? (s ? this.lastSeatByKey.get(key) : undefined);
+    const lc = this.lastContextByKey.get(key);
+    const fresh = lc && Date.now() - lc.at <= 10 * 60_000 ? lc : undefined;
     const rounds = Array.isArray(this.lastResult?.payload.rounds) ? (this.lastResult!.payload.rounds as Array<Record<string, unknown>>) : [];
     const lastRound = rounds.length ? (rounds[rounds.length - 1]!.round ?? null) : (this.lastResult?.payload.completedRounds ?? null);
+    const matchId = this.activeMatch?.matchId ?? fresh?.matchId ?? this.lastResult?.matchId ?? null;
+    const roundOut = this.activeMatch?.round ?? fresh?.round ?? lastRound ?? null;
     const audit = this.activeMatch
-      ? ((seat !== undefined ? this.activeMatch.audit.get(seat) : undefined))
-      : (matchId !== null && seat !== undefined ? this.lastAuditBySeat.get(seat) : undefined);
+      ? (seat !== undefined ? this.activeMatch.audit.get(seat) : undefined)
+      : (fresh?.audit ?? (this.lastResult && seat !== undefined ? this.lastAuditBySeat.get(seat) : undefined));
     return {
       ...(s ? { seat: s.matchSeat ?? this.lastSeatByKey.get(key), name: s.name, model: s.model, state: s.state } : {}),
-      matchId, round: this.activeMatch?.round ?? lastRound ?? null, phase: this.activeMatch?.phase ?? null,
+      matchId, round: roundOut, phase: this.activeMatch?.phase ?? null,
       audit: audit ? { ...audit } : null,
       rulesVersion: RULES_VERSION, hp: RULES.tank.hp, roundMs: this.roundMs, totalRounds: RULES.maxRounds,
     };
@@ -888,7 +896,7 @@ export class Manager {
       round: 1, totalRounds: RULES.maxRounds, phase: "preparing",
       readySeats: new Set(), readyDeadlineAt: Date.now() + RULES.readyTimeoutMs,
       countdownEndsAt: 0, intermissionEndsAt: 0, intermissionMinEndsAt: 0, intermissionDeadline: 0, lastIntermissionBroadcastAt: 0,
-      lingers: new Map(), evadeReadyAt: new Map(), coverageTicks: new Map(), activeCoverageTicks: new Map(), lingerCoverageTicks: new Map(), playingTicks: 0, planLatencyMs: new Map(), hitTickBySeat: new Map(), audit: new Map(players.map((p) => [p.seat, { hitsDealt: 0, hitsTaken: 0, selfHits: 0, shotsFired: 0, ruleFires: 0, untilTriggered: 0, stepsExecuted: 0, losBlockedMs: 0, planExpired: 0 }])), lastAttackerBySeat: new Map(), lastShotsFired: new Array(players.length).fill(0), roundAuditBase: new Map(players.map((p) => [p.seat, {}])), roundStartedAt: Date.now(),
+      lingers: new Map(), evadeReadyAt: new Map(), coverageTicks: new Map(), activeCoverageTicks: new Map(), lingerCoverageTicks: new Map(), playingTicks: 0, planLatencyMs: new Map(), hitTickBySeat: new Map(), audit: new Map(players.map((p) => [p.seat, { hitsDealt: 0, hitsTaken: 0, selfHits: 0, shotsFired: 0, ruleFires: 0, untilTriggered: 0, stepsExecuted: 0, losBlockedMs: 0, planExpired: 0 }])), lastAttackerBySeat: new Map(), lastShotsFired: new Array(players.length).fill(0), lastShotInfo: new Map(), roundAuditBase: new Map(players.map((p) => [p.seat, {}])), roundStartedAt: Date.now(),
       startedAt: Date.now(), lastTickAt: Date.now(),
       events: [], nextEventSeq: 1, ended: false, plans: new Map(), totals,
       forfeitedSeats: new Set(), roundResults: [], playingDurationMs: 0,
@@ -1143,10 +1151,13 @@ export class Manager {
       }
     }
     let fire = step.fire === "los" ? visible : step.fire;
-    if (fire === true && step.avoidSelfHit) {
+    let lingerDanger = false;
+    if (fire === true) {
       const aimDeg = this.slewTurretDeg(me, bearing);
       const sv = this.estimateSelfVel(me, step.throttle);
-      if (bulletSelfDanger(me, aimDeg, match.sim.walls, sv.vx, sv.vy)) { fire = false; this.auditAdd(match, seat, "selfHitAvoided"); }
+      lingerDanger = bulletSelfDanger(me, aimDeg, match.sim.walls, sv.vx, sv.vy);
+      if (step.avoidSelfHit && lingerDanger) { fire = false; this.auditAdd(match, seat, "selfHitAvoided"); }
+      if (fire) match.lastShotInfo.set(seat, { tick: match.sim.tick, aimDeg: Math.round(aimDeg * 10) / 10, danger: lingerDanger, avoid: step.avoidSelfHit, action: "linger" });
     }
     let throttle = step.throttle;
     let turn = step.turn;
@@ -1207,6 +1218,7 @@ export class Manager {
       ...(last.trackSeat !== undefined ? { trackSeat: last.trackSeat, lead: last.lead } : {}),
       ...(last.evade ? { evade: true } : {}),
       ...(last.avoidSelfHit !== undefined ? { avoidSelfHit: last.avoidSelfHit } : {}),
+      ...(last.keepAim ? { keepAim: true } : {}),
     };
   }
 
@@ -1283,7 +1295,7 @@ export class Manager {
         for (const w of walls) if (segmentHitsWall(me.x, me.y, target.x, target.y, w, RULES.bullet.radius + 2)) { blocked = true; break; }
         visible = !blocked && dist <= RULES.bullet.maxDistancePx - 8 && dist >= 40;
       }
-    } else if (!keepBearing) {
+    } else if (!keepBearing && !step.keepAim) {
       bearing = step.turret;
     }
     return { bearing, visible, hasTarget };
@@ -1341,14 +1353,16 @@ export class Manager {
     }
     let fireBool = fire === true;
     const selfVel = this.estimateSelfVel(me, throttle);
+    const extraMargin = step.action?.type === "orbit" ? 25 : 0;
     const selfDanger = (fireBool || step.fire === "los" || step.trackSeat !== undefined)
-      ? bulletSelfDanger(me, this.slewTurretDeg(me, aim.bearing), walls, selfVel.vx, selfVel.vy)
+      ? bulletSelfDanger(me, this.slewTurretDeg(me, aim.bearing), walls, selfVel.vx, selfVel.vy, extraMargin)
       : false;
     if (!overlay) plan.lastSelfDanger = selfDanger;
     if (fireBool && selfDanger && step.avoidSelfHit) {
       fireBool = false;
       this.auditAdd(match, seat, "selfHitAvoided");
     }
+    if (fireBool) match.lastShotInfo.set(seat, { tick: match.sim.tick, aimDeg: Math.round(aim.bearing * 10) / 10, danger: selfDanger, avoid: step.avoidSelfHit, action: step.action?.type ?? "legacy" });
     this.applyStepCommand(match, seat, { ...step, throttle, turn, turret: Math.round(aim.bearing * 10) / 10, fire: fireBool }, ticks);
   }
 
@@ -1963,18 +1977,33 @@ export class Manager {
       wallGrid: this.buildWallGrid(match),
       spawn: match.sim.spawnOf(seat),
       spawns: match.players.map((p) => ({ seat: p.seat, name: p.name, model: p.model, ...match.sim.spawnOf(p.seat) })),
-      quickOpeningPlan: {
-        round: 1,
-        seed: match.seed,
-        note: "quick opener ~30s (submit as-is/adapt, then ready; refine during play)",
-        steps: [
-          { durationMs: 2200, throttle: 0.8, turn: 0.6, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los" },
-          { durationMs: 7000, throttle: 0.55, turn: -0.6, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
-          { durationMs: 7000, throttle: 0.55, turn: 0.6, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
-          { durationMs: 8000, throttle: 0.55, turn: -0.6, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
-          { durationMs: 5000, throttle: 0.35, turn: 0.45, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
-        ],
-      },
+      quickOpeningPlan: (() => {
+        const enemySeat = match.players.find((p) => p.seat !== seat)?.seat ?? 0;
+        const sp = match.sim.spawnOf(seat);
+        const cx = RULES.arena.width / 2, cy = RULES.arena.height / 2;
+        const dx = cx - sp.x, dy = cy - sp.y, dist = Math.hypot(dx, dy) || 1;
+        let target = { x: Math.round(sp.x + (dx / dist) * 170), y: Math.round(sp.y + (dy / dist) * 170) };
+        outer: for (const advance of [170, 140, 110, 80]) {
+          for (const lateral of [0, 120, -120, 220, -220]) {
+            const nx = sp.x + (dx / dist) * advance + (-dy / dist) * lateral;
+            const ny = sp.y + (dy / dist) * advance + (dx / dist) * lateral;
+            if (pointSafe(match.sim.walls, nx, ny, RULES.tank.radius + 16)) { target = { x: Math.round(nx), y: Math.round(ny) }; break outer; }
+          }
+        }
+        if (!pointSafe(match.sim.walls, target.x, target.y, RULES.tank.radius + 16)) target = { x: Math.round(sp.x), y: Math.round(sp.y) };
+        return {
+          round: 1,
+          seed: match.seed,
+          note: "quick opener ~29s: goto inner flank point, then strafe zigzag + track+los+evade",
+          steps: [
+            { durationMs: 3500, action: { type: "goto", x: target.x, y: target.y, arriveRadius: 28 }, track: enemySeat, fire: "los", evade: true },
+            { durationMs: 7000, throttle: 0.55, turn: 0.6, track: enemySeat, fire: "los", evade: true },
+            { durationMs: 7000, throttle: 0.55, turn: -0.6, track: enemySeat, fire: "los", evade: true },
+            { durationMs: 8000, throttle: 0.55, turn: 0.6, track: enemySeat, fire: "los", evade: true },
+            { durationMs: 4200, throttle: 0.35, turn: -0.45, track: enemySeat, fire: "los", evade: true },
+          ],
+        };
+      })(),
       openingHint: "先把 quickOpeningPlan 直接/微调后 tank_plan 提交（不要先跑计算器/plancheck/长计划），再 tank_ready；playing 后再慢慢算长计划。最后一步是 reactive，计划到期会 Linger 守势，不会站桩。",
       briefing: this.buildBriefing(),
       readyDeadlineInMs: Math.max(0, Math.round(match.readyDeadlineAt - Date.now())),
@@ -2019,7 +2048,12 @@ export class Manager {
     for (const ev of events) {
       const raw = { ...(ev as unknown as Record<string, unknown>) };
       if (ev.type === "hit") {
-        if (ev.target === ev.by) { raw.selfHit = true; this.auditAdd(match, ev.target, "selfHits"); this.auditAdd(match, ev.target, "hitsTaken"); }
+        if (ev.target === ev.by) {
+          raw.selfHit = true;
+          const info = match.lastShotInfo.get(ev.by);
+          if (info) raw.selfHitDiag = { firedTick: info.tick, ageTicks: match.sim.tick - info.tick, aimDeg: info.aimDeg, predictedDangerAtFire: info.danger, avoidSelfHit: info.avoid ?? false, action: info.action ?? "legacy" };
+          this.auditAdd(match, ev.target, "selfHits"); this.auditAdd(match, ev.target, "hitsTaken");
+        }
         else { this.auditAdd(match, ev.by, "hitsDealt"); this.auditAdd(match, ev.target, "hitsTaken"); match.lastAttackerBySeat.set(ev.target, ev.by); }
         match.hitTickBySeat.set(ev.target, match.sim.tick);
       }
@@ -2259,6 +2293,12 @@ export class Manager {
       conn.lastEventSeq = 0;
     }
     this.lastAuditBySeat = new Map(match.players.map((p) => [p.seat, { ...(match.audit.get(p.seat) ?? {}) }]));
+    const actualRound = typeof payload.completedRounds === "number" ? payload.completedRounds : (Array.isArray(payload.rounds) ? payload.rounds.length : 0);
+    for (let seat = 0; seat < match.seatKeys.length; seat++) {
+      const k = match.seatKeys[seat];
+      const audit = match.audit.get(seat) ?? {};
+      if (k) this.lastContextByKey.set(k, { at: Date.now(), matchId: match.matchId, round: actualRound || match.round, audit: { ...audit }, totalRounds: match.totalRounds });
+    }
     this.lastResult = { payload, matchId: match.matchId, at: Date.now() };
     this.notifyKindWaiters(match, "round_end");
     this.notifyKindWaiters(match, "match_end");

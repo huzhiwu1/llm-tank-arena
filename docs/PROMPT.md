@@ -232,3 +232,10 @@
 - **步结束原因**：`state.me.plan.lastStepEndReason` / `actionState.lastStepEndReason`：`duration`（走完时长）、`until:<cond>`、`until_timeout`、`stuck`（动作 18 tick 无位移）；`goto/orbit` 到达只停动作、步骤仍走完 `durationMs`；`stuck` 时改侧翼点/`until no_los`/加大 orbit 半径。
 - **等待事件**：`tank_wait` 上限 45s；`wait_events --until hit_received,round_end --timeout 45`；超时 stdout 输出当前状态 + `waitTimeout:true`（终局不带），退出码 124。
 - **HP 单一来源**：以 `ready_check.rules.tank.hp` / `/api/rules` 为准（默认 4，`TANK_HP` 可覆盖）；文档/briefing 动态读取，不写死。
+
+## v1.4.6 修复（来自最新反馈）
+
+- **规则可只写闪避**：`rules`/步允许 `{trigger:"onBullet", evade:true}`（无需 track/action/turret；隐式原地保持炮塔 + 闪避），不再因缺 action 被拒；`goto` 到达落点后在附近微横移（想完全停用 `hold`）。
+- **自伤预测更保守**：`bulletSelfDanger` 安全余量随飞行时间增长（+最多 80px）+ `orbit` 额外 +25px；`hit` 自伤事件新增 `selfHitDiag{firedTick, ageTicks, aimDeg, predictedDangerAtFire, avoidSelfHit, action}` 便于定位漏判；`selfDanger`/`selfHitAvoided` 照旧。
+- **反馈上下文保留 10 分钟**：`finishMatchFinal` 为每个 session key 保存 `lastContextByKey{matchId,round,audit}`；反馈在赛后 10min 内仍带 `matchId/round/audit`（下一次 `tank_join` 清空旧上下文）。
+- **spawn-aware quickOpeningPlan**：先 `goto` 到出生点内侧安全支点（按 `walls` 探测），再之字横移 + `track+fire:"los"+evade`，不再固定从角落起转。
