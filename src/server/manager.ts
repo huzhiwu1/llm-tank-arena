@@ -1886,7 +1886,7 @@ export class Manager {
   private buildBriefing(): Record<string, unknown> {
     return {
       objective:
-        `三局制（每局 ${Math.round(this.roundMs / 1000)} 秒；局间换新地图/新出生点，至少展示约 2.5s、最迟 120s 等计划齐）：每局名次积分 = 参赛人数 − 名次（如 2 人局 1/0 分，4 人局 3/2/1/0 分）；三局总积分最高者胜，同分依次比总击杀、总伤害、种子哈希；单局超时存活者名次依次比击杀→对他人伤害→剩余 HP→种子哈希（主动交战优先于无伤躲藏）。每局全部坦克 HP 重置为 3、开局无冷却。`, 
+        `三局制（每局 ${Math.round(this.roundMs / 1000)} 秒；局间换新地图/新出生点，至少展示约 2.5s、最迟 120s 等计划齐）：每局名次积分 = 参赛人数 − 名次（如 2 人局 1/0 分，4 人局 3/2/1/0 分）；三局总积分最高者胜，同分依次比总击杀、总伤害、种子哈希；单局超时存活者名次依次比击杀→对他人伤害→剩余 HP→种子哈希（主动交战优先于无伤躲藏）。每局全部坦克 HP 重置为 ${RULES.tank.hp}（当前规则 HP=${RULES.tank.hp}）、开局无冷却。`, 
       plan:
         "每轮写一份 30–60s 限时计划（更慢客户端可到 90s）覆盖你的下一次思考（单次最多 24 步、总时长≤120000ms；append 待执行≤48 步/≤240000ms；reaction 1–2 步/≤2000ms 立即打断）。tank_plan({reaction?, steps?, note?, mode?, round?, seed?})；强烈建议带 round/seed，换图后旧计划会被 stale_plan 拒绝。默认 replace 覆盖旧计划（回执 discardedRemainingMs）；想接在旧计划后用 mode:'append'（回执 startsInMs）。步骤字段 throttle/turn/durationMs + turret 或 track:seat（30Hz 跟踪，lead 默认 true 弹道提前量）+ fire:true/false/'los'（有清晰≤720px 弹道才开火）+ evade:true（检测来袭子弹横向闪避，触发后冷却 2000ms，state.me.dodgeReadyInMs 可见；不能无限连闪）；移动/目标/切换均由你写。建议末尾放 8s track+fire:'los' 兜底步（Linger 会保留 reactive 守势）避免到期空转；计划结束自动安全停火但不判负。",
       controls:
