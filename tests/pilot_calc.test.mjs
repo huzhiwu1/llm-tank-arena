@@ -76,7 +76,7 @@ test("traceBullet: specular wall bounce, 1200px range, 4-bounce cap, self danger
 test("intercept: stationary and moving target lead math", () => {
   const still = intercept({ x: 100, y: 300 }, { x: 300, y: 300, hullDeg: 0, speed: 0 });
   assert.ok(Math.abs(still.bearingDeg) < 1e-9);
-  assert.ok(Math.abs(still.timeSec - 200 / 240) < 0.01);
+  assert.ok(Math.abs(still.timeSec - 200 / 180) < 0.01);
 
   const moving = intercept({ x: 100, y: 300 }, { x: 300, y: 300, hullDeg: 90, speed: 150 });
   assert.ok(moving.bearingDeg > 0 && moving.bearingDeg < 60, `bearing ${moving.bearingDeg}`);

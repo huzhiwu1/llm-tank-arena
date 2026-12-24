@@ -11,8 +11,8 @@ export const ARENA = 960;
 export const NAV_STEP = 20;
 export const TANK_RADIUS = 16;
 export const BULLET_RADIUS = 4;
-export const BULLET_SPEED = 240;
-export const BULLET_RANGE = 1200;
+export const BULLET_SPEED = 180;
+export const BULLET_RANGE = 720;
 export const BULLET_BOUNCES = 4;
 export const NAV_CLEAR = 20; // 16 + 4 safety
 export const LOS_INFLATE = 6; // bullet 4 + 2 margin
@@ -457,6 +457,51 @@ export function simulateOwnPlan(state, rawPlan, opts = {}) {
   };
 }
 
+/** Pure geometry hint: list candidate points with LOS to target and path length from me. */
+export function coverCandidates(map, me, target, opts = {}) {
+  const out = [];
+  const radii = [140, 180, 220, 260];
+  const limit = opts.limit ?? 8;
+  for (const r of radii) {
+    for (let a = 0; a < 360; a += 20) {
+      const rad = a * DEG;
+      const x = clamp(target.x + Math.cos(rad) * r, 26, map.W - 26);
+      const y = clamp(target.y + Math.sin(rad) * r, 26, map.H - 26);
+      if (!pointClear(map, x, y, NAV_CLEAR + 2)) continue;
+      if (!hasLOS(map, { x, y }, target, LOS_INFLATE)) continue;
+      const nav = findPath(map, me, { x, y });
+      if (!nav) continue;
+      out.push({
+        x: round1(x), y: round1(y),
+        distToTargetPx: round1(Math.hypot(x - target.x, y - target.y)),
+        pathLengthPx: nav.lengthPx,
+        los: true,
+      });
+    }
+  }
+  out.sort((a, b) => a.pathLengthPx - b.pathLengthPx);
+  return { candidates: out.slice(0, limit), total: out.length, note: "geometry hints only; choose your own waypoint" };
+}
+
+/** Concise preflight of your own plan: shot self-danger list + warnings (no auto fix). */
+export function planCheck(state, plan, opts = {}) {
+  const sim = simulateOwnPlan(state, plan, opts);
+  const warnings = [];
+  for (const s of sim.shots) {
+    if (s.selfDanger) warnings.push(`shot @${s.tMs}ms (${s.x},${s.y}) angle ${s.angleDeg} returns within 20px of you (selfDanger=true)`);
+  }
+  return {
+    durationMs: sim.durationMs,
+    shotsFired: sim.shotsFired,
+    selfDangerShots: sim.selfDangerShots,
+    selfDanger: sim.selfDangerShots > 0,
+    warnings,
+    shots: sim.shots.map((s) => ({ tMs: s.tMs, x: s.x, y: s.y, angleDeg: s.angleDeg, selfDanger: s.selfDanger, bounces: s.bounces, end: s.end })),
+    final: sim.final,
+    caveat: sim.caveat,
+  };
+}
+
 // ---------- CLI ----------
 
 function parseArgs(argv) {
@@ -539,6 +584,19 @@ function main() {
     console.log(JSON.stringify(simulateOwnPlan(state, plan), null, 0));
     return;
   }
+  if (cmd === "plancheck") {
+    if (!rawPlanFile(args.plan)) throw new Error("--plan <plan.json> required");
+    const plan = JSON.parse(readFileSync(String(args.plan), "utf8"));
+    console.log(JSON.stringify(planCheck(state, plan)));
+    return;
+  }
+  if (cmd === "cover") {
+    const targetSeat = Number(args.target ?? 1);
+    const target = (state.tanks || []).find((t) => t.seat === targetSeat);
+    if (!target) throw new Error("target seat not found in state.tanks");
+    console.log(JSON.stringify({ targetSeat, ...coverCandidates(map, state.me, target, { limit: args.limit !== undefined ? Number(args.limit) : 8 }) }));
+    return;
+  }
   console.error(JSON.stringify({
     error: "unknown command",
     commands: {
@@ -547,6 +605,8 @@ function main() {
       bullet: "bullet --state s.json [--from x,y] --angle deg [--max-distance 1200]",
       intercept: "intercept --state s.json --from <seat> --target <seat>",
       simulate: "simulate --state s.json --plan plan.json",
+      plancheck: "plancheck --state s.json --plan plan.json",
+      cover: "cover --state s.json --target <seat> [--limit 8]",
     },
   }));
   process.exitCode = 1;

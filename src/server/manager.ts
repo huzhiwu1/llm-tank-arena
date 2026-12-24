@@ -1053,13 +1053,13 @@ export class Manager {
       controls:
         "每步字段：throttle -1..1（前进 150 / 倒车 90 px/s，加速度 300）；turn -1..1（车体角速度 ±180°/s；正值顺时针增加 hullDeg，负值逆时针）；turret 0..360 绝对目标角（0°=右，顺时针，90°=下；炮塔 360°/s 最短弧）；fire 布尔（冷却 1500ms，按住会按冷却连发；移动/转向中可开火）。",
       rules:
-        "子弹 240 px/s、伤害 1；累计总路径 1200px（所有反弹段也计入，反弹不重置）或反弹 4 次先到消失；所有墙体/边界不可破坏且按镜面反射（入射角=反射角：竖直面翻 vx、水平面翻 vy、角点双翻）；子弹首次反弹前不会击中发射者，首次反弹后可以击中任何人（包括发射者自己，自伤 1 HP）；坦克被墙阻挡可贴墙滑动。",
+        "子弹 180 px/s、伤害 1；累计总路径 720px（所有反弹段也计入，反弹不重置）或反弹 4 次先到消失；所有墙体/边界不可破坏且按镜面反射（入射角=反射角：竖直面翻 vx、水平面翻 vy、角点双翻）；子弹首次反弹前不会击中发射者，首次反弹后可以击中任何人（包括发射者自己，自伤 1 HP）；坦克被墙阻挡可贴墙滑动。",
       timeAndInfo:
         "每次 tank_observe/tank_plan/tank_act 返回最新 state：serverTimeMs、time{serverTimeMs,lastTickAtMs,tick,tickMs,elapsedMs,remainingMs,round,totalRounds}；me 含 hp、kills、damage（对他人伤害）、damageTaken（被伤）、cooldownMs、command{throttle,turn,fire,turretTargetDeg,ttlRemainingMs}、sinceLastCommandMs、plan{currentStep,totalSteps,remainingSteps,stepRemainingMs,planRemainingMs,note}；tanks 为其他坦克；bullets 含位置/速度/剩余反弹/剩余射程；wallGrid 为 16×16 字符地图（# 墙、. 空，格宽 60px）；scores 为三局累计积分；events 为自上次调用以来事件（hit/destroyed/forfeit）。用两次 serverTimeMs 差值估算思考+传输延迟；预测 Δt 后位置用 tank.speed×hullDeg 与子弹 vx/vy 外推。",
       forfeit:
         "沉默/思考慢不会自动判负：计划或指令到期只会安全停火待机（仍可被击中）。任一参赛者断线或主动 tank_leave 将立即判负并结束整场比赛，其余选手按当前累计积分/击杀/伤害排名；全员离开则本场取消。排队/准备取消不计对局统计。durationMs 只统计 playing tick，不含排队、准备确认、倒计时与局间休息。",
       calculators:
-        "服务端不提供自动寻路/自动开火/代打工具；若运行环境提供仓库的纯计算工具（agents/pilot_calc.mjs），可用它组合计算 path/los/bullet/intercept/simulate 后再由你自己编写 tank_plan。计划 note（≤80 字）仅展示你的意图，不影响规则。",
+        "服务端不提供自动寻路/自动开火/代打工具；若运行环境提供仓库的纯计算工具（agents/pilot_calc.mjs），可用它组合计算 path/los/bullet/intercept/simulate/plancheck/cover 后再由你自己编写 tank_plan。计划 note（≤80 字）仅展示你的意图，不影响规则。",
       readyAction:
         "阅读本消息中的地图 walls/wallGrid、你的出生点 spawn、玩家名单、rules 与时间信息后，调用 tank_ready()（WS 发送 {type:'ready'}）确认就绪；全员确认后开始第 1 局 3 秒倒计时；30 秒内未全员确认则本场取消并退回等待队列。",
     };

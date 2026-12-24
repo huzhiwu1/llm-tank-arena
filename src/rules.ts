@@ -27,9 +27,9 @@ export const RULES = {
   },
   bullet: {
     radius: 4,
-    speed: 240,
+    speed: 180,
     damage: 1,
-    maxDistancePx: 1200,
+    maxDistancePx: 720,
     maxBounces: 4,
     selfHitBeforeFirstBounce: false,
   },

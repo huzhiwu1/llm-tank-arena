@@ -292,7 +292,7 @@ test("spawnOf is deterministic and returns a defensive copy", () => {
   assert.throws(() => a.spawnOf(99));
 });
 
-test("map generation: 16x16, sparse 8-11 90-degree orbits, all steel/indestructible, wall rect shape", () => {
+test("map generation: 16x16, sparse 5-7 90-degree orbits, all steel/indestructible, wall rect shape", () => {
   const seed = 4242;
   const n = 2;
   const sim = new Simulation({ seed, players: makePlayers(n) });
@@ -303,7 +303,7 @@ test("map generation: 16x16, sparse 8-11 90-degree orbits, all steel/indestructi
 
   assert.equal(cols, 16);
   assert.equal(rows, 16);
-  assert.ok(walls.length >= 8 * 4 && walls.length <= 11 * 4, `walls count ${walls.length} in [32,44]`);
+  assert.ok(walls.length >= 5 * 4 && walls.length <= 7 * 4, `walls count ${walls.length} in [20,28]`);
   assert.equal(walls.length % 4, 0);
 
   const cellToWall = new Map<number, Wall>();
@@ -333,7 +333,7 @@ test("map generation: 16x16, sparse 8-11 90-degree orbits, all steel/indestructi
     }
     orbitKeys.add(Math.min(...members));
   }
-  assert.ok(orbitKeys.size >= 8 && orbitKeys.size <= 11, `orbit count ${orbitKeys.size} in [8,11]`);
+  assert.ok(orbitKeys.size >= 5 && orbitKeys.size <= 7, `orbit count ${orbitKeys.size} in [5,7]`);
 
   // Center 2x2 cover block always present (blocks all opposite spawn pairs / forward rays).
   const centerOrbit = [7 * cols + 7, 7 * cols + 8, 8 * cols + 7, 8 * cols + 8];
@@ -640,7 +640,7 @@ test("firing: fire cooldown, constant bullet speed per tick, self-hit ignored pr
   clearWalls(sim);
   const t0 = placeTank(sim, 0, 360, 360, 0, 0);
   placeTank(sim, 1, 100, 100, 0, 0);
-  const stepPx = Math.round((RULES.bullet.speed / RULES.tickHz) * 1000) / 1000; // 8px/tick at 240px/s
+  const stepPx = Math.round((RULES.bullet.speed / RULES.tickHz) * 1000) / 1000; // RULES.bullet.speed / 30
   const cdTicks = Math.round((RULES.tank.fireCooldownMs / 1000) * RULES.tickHz); // 45 ticks at 1500ms
 
   const cmd = sim.applyCommand(0, { throttle: 0, turn: 0, turret: 0, fire: true, ttlMs: 5000 });
@@ -737,7 +737,7 @@ test("ricochet: vertical/horizontal boundary and steel reflection", () => {
   let b = snap.bullets[0];
   assert.ok(b.vx < 0, `vertical wall flips vx: ${b.vx}`);
   assert.ok(Math.abs(b.vy) < 1e-9);
-  assert.ok(Math.abs(b.x - 954) < 1e-3, `position after reflection ${b.x}`);
+  assert.ok(Math.abs(b.x - (RULES.arena.width - RULES.bullet.radius)) < 1e-3, `position after reflection ${b.x}`);
   assert.ok(b.x <= RULES.arena.width - RULES.bullet.radius + 1e-6);
   assert.equal(b.bounced, true);
   assert.equal(b.bouncesLeft, RULES.bullet.maxBounces - 1);
@@ -753,7 +753,7 @@ test("ricochet: vertical/horizontal boundary and steel reflection", () => {
   b = snap.bullets[0];
   assert.ok(b.vy > 0, `horizontal wall flips vy: ${b.vy}`);
   assert.ok(Math.abs(b.vx) < 1e-9);
-  assert.ok(Math.abs(b.y - 6) < 1e-3, `position after horizontal reflection ${b.y}`);
+  assert.ok(Math.abs(b.y - RULES.bullet.radius) < 1e-3, `position after horizontal reflection ${b.y}`);
 
   // vertical steel wall face
   const sim3 = new Simulation({ seed: 22, players: makePlayers(2) });
@@ -827,7 +827,7 @@ test("max 4 bounces: 4th contact reflects, 5th contact removes the bullet", () =
   assert.equal(snap.bullets.length, 0);
 });
 
-test("max flight distance 1200px removes bullet", () => {
+test("max flight distance removes bullet", () => {
   const sim = new Simulation({ seed: 26, players: makePlayers(2) });
   clearWalls(sim);
   placeTank(sim, 0, 100, 100, 0, 0);

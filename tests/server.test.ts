@@ -101,7 +101,8 @@ function assertReadyCheck(msg: AnyMsg, total = 2): void {
   assert.equal(msg.rules.plan.queueMaxMs, 48000);
   assert.equal(msg.rules.plan.queueMaxSteps, 24);
   assert.equal(msg.rules.plan.reactionMaxMs, 2000);
-  assert.equal(msg.rules.bullet.speed, 240);
+  assert.equal(msg.rules.bullet.speed, 180);
+  assert.equal(msg.rules.bullet.maxDistancePx, 720);
   assert.equal(msg.rules.tank.fireCooldownMs, 1500);
   assert.equal(msg.rules.silenceForfeit, false);
   assert.equal(msg.wallGrid.length, 16);
@@ -158,7 +159,7 @@ test("WS full 3-round match: ready → plan replace/append/reaction → round_en
   assert.equal(rules.plan.totalMaxMs, 24000);
   assert.equal(rules.plan.queueMaxSteps, 24);
   assert.equal(rules.plan.queueMaxMs, 48000);
-  assert.equal(rules.bullet.speed, 240);
+  assert.equal(rules.bullet.speed, 180);
 
   const health = (await (await fetch(`${base}/healthz`)).json()) as AnyMsg;
   assert.equal(health.ok, true);
