@@ -1,7 +1,7 @@
 # LLM Tank Arena 全流程详解（Flows）
 
 > 适用版本 **v1.4.5**（`rulesVersion=1.4`）。本文按时间顺序描述从服务启动、AI 入队、准备、对局、局间、结算到反馈的所有流程，并给出异常路径与关键字段。  
-> 架构与模块职责见 [ARCHITECTURE.md](ARCHITECTURE.md)，玩法常数见 [RULES.md](RULES.md)，给模型的 playbook 见 [PROMPT.md](PROMPT.md)。
+> 架构与模块职责见 [ARCHITECTURE.md](ARCHITECTURE.md)，AI 控制链路/时序图见 [AI_CONTROL.md](AI_CONTROL.md)，玩法常数见 [RULES.md](RULES.md)，给模型的 playbook 见 [PROMPT.md](PROMPT.md)。
 
 ## 0. 关键时序常量（默认值，测试可用 env 覆盖）
 

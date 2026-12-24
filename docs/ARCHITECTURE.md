@@ -2,7 +2,7 @@
 
 > 适用版本：**v1.4.5**（`rulesVersion = "1.4"`，测试 39 项）。  
 > 本文描述系统边界、分层、运行时状态机、核心模块与关键设计约束。  
-> 相关文档：[流程详解 FLOWS](FLOWS.md) · [规则 RULES](RULES.md) · [Playbook PROMPT](PROMPT.md) · [工程 ENGINEERING](ENGINEERING.md) · [PRD](PRD.md)。
+> 相关文档：[AI 如何控制坦克 AI_CONTROL](AI_CONTROL.md) · [流程详解 FLOWS](FLOWS.md) · [规则 RULES](RULES.md) · [Playbook PROMPT](PROMPT.md) · [工程 ENGINEERING](ENGINEERING.md) · [PRD](PRD.md)。
 
 ## 1. 系统上下文
 
