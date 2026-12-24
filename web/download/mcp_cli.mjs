@@ -16,7 +16,8 @@
 //                                     每步 {durationMs(100..8000),throttle,turn,turret|track,lead?,fire:boolean|"los",evade?}；reaction ≤2步/≤2000ms 立即打断；
 //                                     单次 ≤16 步/总时长≤45000ms；默认 replace 覆盖；append 接在后面（待执行 ≤32步/≤90000ms）；计划必须由 LLM 自己设计
 //                                     建议每份计划 25–42s（覆盖思考延迟），末尾放 track+fire:"los" 的 8s 兜底，按 events 加 evade/撤退步
-//   wait [--timeout 120] [--interval 500]   轮询 tank_observe，直到返回 ready_check/state/match_end/match_canceled（或超时）
+//   wait [--until any|ready_check|round_start|round_end|match_end|state] [--round N] [--timeout 120] [--interval 300]
+//                                     阻塞等待事件：round_start 若当前已在 playing 会等下一局；超时输出最后一次 observe（退出码124）
 //   act --throttle <n> --turn <n> --turret <deg> --fire <true|false> [--ttl 1500]
 //                                     调用 tank_act；打印返回的状态 JSON
 //   leave                             调用 tank_leave
@@ -329,27 +330,52 @@ async function main() {
       break;
     }
     case "wait": {
-      // 阻塞式轮询 tank_observe：忽略 queued/idle/ready_waiting/countdown/match_started，
-      // 直到 ready_check / state(playing) / match_end / match_canceled / error。
+      // 阻塞等待指定事件（默认 any）。--until: ready_check|round_start|round_end|match_end|state|any
+      // round_start 语义：若当前已在 playing，则等下一局 playing state（round 大于当前局）；否则等下一局开始。
+      // 超时时会把最后一次 observe 输出到 stdout（不会空输出）。
+      const until = String(args.until || "any").toLowerCase();
+      const untilRound = args.round !== undefined ? Number(args.round) : null;
+      if (!["any", "ready_check", "round_start", "round_end", "match_end", "state"].includes(until)) {
+        throw new Error(`invalid --until ${until}; use ready_check|round_start|round_end|match_end|state|any`);
+      }
       const timeoutMs = num(args.timeout, 120) * 1000;
-      const intervalMs = num(args.interval, 500);
+      const intervalMs = Math.max(100, num(args.interval, 300));
       const deadline = Date.now() + timeoutMs;
+      let baselineRound = null;
+      let first = true;
+      let lastMsg = null;
       while (Date.now() < deadline) {
         const text = await callTool("tank_observe", {});
         let msg;
-        try {
-          msg = JSON.parse(text);
-        } catch {
-          console.log(text);
-          return;
+        try { msg = JSON.parse(text); } catch { console.log(text); return; }
+        lastMsg = msg;
+        if (first) {
+          first = false;
+          if (msg && msg.type === "state" && msg.phase === "playing") baselineRound = msg.round;
         }
-        if (msg && ["ready_check", "round_end", "state", "match_end", "match_canceled", "error"].includes(msg.type)) {
-          console.log(text);
-          return;
+        if (msg && (msg.type === "error" || msg.type === "match_canceled")) { console.log(JSON.stringify(msg)); return; }
+        let hit = false;
+        if (until === "any") {
+          hit = ["ready_check", "state", "round_end", "match_end"].includes(msg.type);
+        } else if (until === "ready_check") {
+          hit = msg.type === "ready_check";
+        } else if (until === "round_start") {
+          hit = msg.type === "state" && msg.phase === "playing" && (baselineRound == null || msg.round > baselineRound);
+        } else if (until === "round_end") {
+          hit = msg.type === "round_end";
+        } else if (until === "match_end") {
+          hit = msg.type === "match_end";
+        } else if (until === "state") {
+          hit = msg.type === "state" && msg.phase === "playing";
         }
+        if (hit && untilRound !== null && msg.round !== undefined && msg.round !== untilRound) hit = false;
+        if (hit) { console.log(JSON.stringify(msg)); return; }
         await new Promise((r) => setTimeout(r, intervalMs));
       }
-      throw new Error(`wait timed out after ${timeoutMs}ms`);
+      console.log(JSON.stringify(lastMsg ?? { type: "timeout", message: "wait timed out before any response" }));
+      console.error(`[mcp_cli] wait --until ${until} timed out after ${timeoutMs}ms; printed last observe instead`);
+      process.exitCode = 124;
+      return;
     }
     case "act": {
       const toolArgs = {

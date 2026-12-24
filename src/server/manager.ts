@@ -1278,7 +1278,7 @@ export class Manager {
         const nextRound = match.roundResults[s.lastRoundDelivered];
         if (nextRound) {
           s.lastRoundDelivered += 1;
-          return nextRound;
+          return this.payloadForSeat(nextRound, s.matchSeat);
         }
       }
       if (match.phase === "preparing") {
@@ -1431,10 +1431,13 @@ export class Manager {
       quickOpeningPlan: {
         round: 1,
         seed: match.seed,
-        note: "quick opener (submit as-is/adapt, then ready; refine during play)",
+        note: "quick opener ~30s (submit as-is/adapt, then ready; refine during play)",
         steps: [
           { durationMs: 2500, throttle: 1, turn: 0, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los" },
-          { durationMs: 6000, throttle: 0, turn: 0, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
+          { durationMs: 7500, throttle: 0.45, turn: 0.55, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
+          { durationMs: 7500, throttle: 0.45, turn: -0.55, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
+          { durationMs: 8000, throttle: 0.35, turn: 0.45, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
+          { durationMs: 5000, throttle: 0, turn: 0, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
         ],
       },
       openingHint: "先把 quickOpeningPlan 直接/微调后 tank_plan 提交（不要先跑计算器/plancheck/长计划），再 tank_ready；playing 后再慢慢算长计划。最后一步是 reactive，计划到期会 Linger 守势，不会站桩。",
@@ -1495,6 +1498,12 @@ export class Manager {
     return out;
   }
 
+  private payloadForSeat(payload: Record<string, unknown>, seat: number): Record<string, unknown> {
+    const ranking = Array.isArray(payload.ranking) ? (payload.ranking as Record<string, unknown>[]) : [];
+    const you = ranking.find((r) => r.seat === seat) ?? null;
+    return { ...payload, you };
+  }
+
   private recordRound(match: ActiveMatch, reason: EndReason, emit: boolean, nextPreview?: Record<string, unknown> | null): void {
     const entries: RankingEntry[] = match.sim.ranking(reason);
     const n = match.players.length;
@@ -1539,7 +1548,7 @@ export class Manager {
       if (!s || s.state !== "in_match" || s.matchSeat !== seat) continue;
       s.startDelivered = false;
       if (s.kind === "ws") {
-        s.send(payload);
+        s.send(this.payloadForSeat(payload, seat));
         s.lastRoundDelivered = match.round;
       }
     }

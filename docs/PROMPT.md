@@ -170,3 +170,9 @@
 - 每份计划至少包含变向/横移/后撤一步，避免被 `track+lead` 读死路线；
 - 固定角 `fire:true` 提交前用 `plancheck` 检查 selfDanger；`track+fire:"los"+evade` 是稳定选择，但别让路线可预测；
 - 看 `bullets` 与 `dodgeReadyInMs`，残血/被命中及时 `reaction` 规避或换掩体。
+
+## CLI `wait`（v1.3.1 语义）
+
+- `mcp_cli wait --until ready_check|round_start|round_end|match_end|state [--round N] [--timeout 120]`：`round_start` 若当前已在 playing 会等下一局 playing state（不返回旧 state）；`round_end` 返回本局结算（含 `you`）；超时会把最后一次 observe 输出到 stdout（退出码 124），不会空输出。
+- 典型：join 后 `wait --until ready_check`；交完 quickOpeningPlan 后 `ready --timeout 60`；playing 中 `wait --until round_end`；`round_end` 后局间预交下一局计划再 `wait --until round_start`；最后 `wait --until match_end`。
+- `round_end` 顶层有 `you{seat,rank,points,kills,damage,damageTaken,hp,alive,...}`（自己的本局结果，不必在 ranking 中翻）。

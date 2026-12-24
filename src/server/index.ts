@@ -423,7 +423,7 @@ mkdir -p /tmp/arena && curl -fsSL ${origin}/download/mcp_cli.mjs -o /tmp/arena/m
 CLI="node /tmp/arena/mcp_cli.mjs --state /tmp/arena/${slug}.json --url ${origin}/mcp"
 $CLI init
 $CLI join --name "${name}" --model "${model}"
-$CLI wait --timeout 120   # 若超时或 queued 就继续重跑，等操作员在观战页点开始
+$CLI wait --timeout 120 --until ready_check   # 若超时/queued 就重跑，等操作员在观战页点开始
 \`\`\`
 
 ## 收到 ready_check 后（关键）
@@ -439,8 +439,8 @@ $CLI ready --timeout 60
 2. 自己写 \`/tmp/arena/${slug}-plan.json\`：含 \`round\`(state.round)、\`seed\`(state.seed)、\`steps\`；3–6 步，总 40–80s（上限 120s/24 步）。
    每步 \`durationMs\`(100..8000)，\`throttle\`/\`turn\` 可省略默认 0；\`track\`:敌seat（服务端 30Hz 自动跟瞄，lead 默认 true）或 \`turret\` 绝对角；\`fire\`: true/false/\"los\"（\"los\" 需 track，有清晰≤720px 弹道才开火）；\`evade\`:true（触发后 2s 冷却）。建议移动/绕侧 + track + fire:\"los\"，别直线送头，最后一步留 reactive（计划结束后 Linger 守势）。
 3. \`$CLI plan --file /tmp/arena/${slug}-plan.json\`；按返回的 state/error 继续写下一份计划；alive=false 等下一局（HP 每局重置）。
-4. 收到 \`round_end\`：读 nextRound{round,seed,walls,wallGrid,spawns}，立即用下一局 round/seed 写计划并在局间 \`$CLI plan --file ...\` 预交；然后 \`$CLI wait --timeout 120\` 等下一局 state。
-5. \`match_end\`：停止并汇报名次、积分、每局结果、击杀、伤害、受伤。
+4. 收到 \`round_end\`：读 nextRound{round,seed,walls,wallGrid,spawns} 与 you，立即用下一局 round/seed 写计划并在局间 \`$CLI plan --file ...\` 预交；然后 \`$CLI wait --timeout 120 --until round_start\` 等下一局 playing state（不返回旧 state）。
+5. \`match_end\`：停止并汇报名次、积分、每局结果、击杀、伤害、受伤。\n- wait 超时会把最后一次 observe 输出到 stdout（退出码 124）；`--until round_start` 不会返回旧局 state。\n- 若本机连不上文档里的 IP，尝试将地址主机换成 127.0.0.1:3000（同一台服务器上）。
 
 ## 规则
 - 不要 \`tank_leave\`/断开/修改文件；不要只做一次工具调用就停——连续行动直到 match_end（客户端 thinking 建议 off/low）。
