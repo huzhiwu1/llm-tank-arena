@@ -909,6 +909,8 @@ export class Manager {
     // 事件按局隔离：新一局 events 清空、seq 重新从 1，避免 R2 state 里读到 R1 的 hit/destroyed
     match.events = [];
     match.nextEventSeq = 1;
+    match.hitTickBySeat.clear();
+    match.lastAttackerBySeat.clear();
     for (const s of this.sessions.values()) if (s.state === "in_match") s.lastEventSeq = 0;
     for (const conn of this.spectators) conn.lastEventSeq = 0;
     // 注意：preparing 阶段提交的开场计划保留，countdown 结束后第一 tick 即执行（避免开局站桩）。
@@ -1092,8 +1094,9 @@ export class Manager {
     let bearing = me.command?.turretTargetDeg ?? me.turretDeg;
     let visible = false;
     let target: TankState | undefined;
-    if (typeof step.trackSeat === "number") {
-      target = s.tanks.find((t) => t.seat === step.trackSeat);
+    const resolvedTrack = this.resolveTrackSeat(match, seat, step.trackSeat, s);
+    if (resolvedTrack !== undefined) {
+      target = s.tanks.find((t) => t.seat === resolvedTrack);
       if (target && target.alive && !target.forfeited) {
         let ax = target.x, ay = target.y;
         if (step.lead !== false) {
@@ -1166,7 +1169,7 @@ export class Manager {
     if (last && this.hasReactiveFields(last)) {
       match.lingers.set(seat, {
         durationMs: 1000, throttle: 0, turn: 0, turret: last.turret, fire: last.fire === "los" ? "los" : false,
-        ...(typeof last.trackSeat === "number" ? { trackSeat: last.trackSeat, lead: last.lead } : {}),
+        ...(last.trackSeat !== undefined ? { trackSeat: last.trackSeat, lead: last.lead } : {}),
         ...(last.evade ? { evade: true } : {}),
         ...(last.avoidSelfHit ? { avoidSelfHit: true } : {}),
       });
@@ -1438,7 +1441,7 @@ export class Manager {
           // Linger：计划到期后不要变木头，保留最后一步的跟瞄/见射界开火/闪避姿态（移动归零）
           match.lingers.set(seat, {
             durationMs: 1000, throttle: 0, turn: 0, turret: last.turret, fire: last.fire,
-            ...(typeof last.trackSeat === "number" ? { trackSeat: last.trackSeat, lead: last.lead } : {}),
+            ...(last.trackSeat !== undefined ? { trackSeat: last.trackSeat, lead: last.lead } : {}),
             ...(last.evade ? { evade: true } : {}),
             ...(last.avoidSelfHit ? { avoidSelfHit: true } : {}),
           });

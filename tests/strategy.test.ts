@@ -43,3 +43,5 @@ test("strategy: boundary bounce self-danger detected", () => {
   const wallBounce = bulletSelfDanger({ ...me, x: 60, y: 480 } as TankState, 0, [{ x: 100, y: 440, w: 20, h: 80, type: "steel", hp: Infinity } as unknown as Wall]);
   assert.equal(wallBounce, true);
 });
+
+test("rules default HP is 4 unless TANK_HP overrides", () => { assert.equal(RULES.tank.hp, 4); });
