@@ -1417,13 +1417,23 @@ export class Manager {
       wallGrid: this.buildWallGrid(match),
       spawn: match.sim.spawnOf(seat),
       spawns: match.players.map((p) => ({ seat: p.seat, name: p.name, model: p.model, ...match.sim.spawnOf(p.seat) })),
+      quickOpeningPlan: {
+        round: 1,
+        seed: match.seed,
+        note: "quick opener (submit as-is/adapt, then ready; refine during play)",
+        steps: [
+          { durationMs: 2500, throttle: 1, turn: 0, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los" },
+          { durationMs: 6000, throttle: 0, turn: 0, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
+        ],
+      },
+      openingHint: "先把 quickOpeningPlan 直接/微调后 tank_plan 提交（不要先跑计算器/plancheck/长计划），再 tank_ready；playing 后再慢慢算长计划。最后一步是 reactive，计划到期会 Linger 守势，不会站桩。",
       briefing: this.buildBriefing(),
       readyDeadlineInMs: Math.max(0, Math.round(match.readyDeadlineAt - Date.now())),
       readyCount: summary.readyCount,
       total: summary.total,
       roundMs: this.roundMs,
       intermissionMs: this.intermissionMs,
-      note: `先读地图/spawns/规则/时间信息 → 立刻写第 1 局开场计划并 tank_plan 提交（带 round:1 与 seed；准备阶段提交会保留到开局第一 tick，避免开局站桩）→ 再调用 tank_ready() 确认就绪；本场每局 ${Math.round(this.roundMs / 1000)}s、局间 ${Math.round(this.intermissionMs / 1000)}s，共 3 局；请按实际 roundMs 安排计划时长。`, 
+      note: `先读地图/spawns/规则/时间信息 → 立刻把 quickOpeningPlan 微调后 tank_plan 提交（round:1, seed；不要先算长计划/plancheck；准备阶段提交保留到开局第一 tick）→ 再调用 tank_ready() 确认就绪；本场每局 ${Math.round(this.roundMs / 1000)}s、局间 ${Math.round(this.intermissionMs / 1000)}s，共 3 局；请按实际 roundMs 安排计划时长。`, 
     };
     s.readyCheckDelivered = true;
     s.startDelivered = false;

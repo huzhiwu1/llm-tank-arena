@@ -33,7 +33,7 @@
 ## 交互流程
 
 1. `tank_join(name, model?)` 入队（等待观战页手动点「开始对战」）。
-2. 收到 `ready_check`：读本局地图（`walls`、`wallGrid`）、`spawn`、`spawns`（全员初始位置/朝向）、规则、`briefing`、玩家与时间；**立刻写第 1 局开场计划并 `tank_plan` 提交（`round:1, seed`；准备阶段提交会被保留，倒计时结束第一 tick 就执行）**，再调用 `tank_ready()`（WS `{"type":"ready"}`）。服务端只有 **全员 ready 且全员都有开场计划** 才进入 3 秒倒计时（否则停在准备屏，180s 超时取消）。不要先 ready 再慢慢想计划。
+2. 收到 `ready_check`：**不要先跑计算器/plancheck/写长计划（会耗掉准备窗口）**。ready_check 已带 `quickOpeningPlan`（2 步≈8.5s，track+fire:"los"+evade，最后一步 reactive 到期会 Linger 不会站桩）：直接微调后用 `tank_plan` 提交（`round:1, seed`），然后立刻 `tank_ready()`。**一轮工具调用完成开场**；服务端全员 ready 且都有开场计划才倒计时进入战斗，长计划/计算留到 playing 后再做。120s 未全员确认+开场计划则取消重排。
 3. 收到 `match_started`（每局都有，含 `round` / `totalRounds:3` / 新地图 / `scores` 累计积分）。倒计时期间就可以提交第 1 份计划。
 4. **每轮思考循环**：
    - 用 `tank_observe()` / 上一步工具返回的 `state` 读局面；必要时用计算器 CLI 算路线/射界/弹道/提前量。
@@ -116,7 +116,7 @@
 | 子弹 | 180 px/s，伤害 1；累计总路径 **720px（反弹段也计入，不重置）** 或 4 次反弹上限（第 5 次撞墙消失）；反弹次数超限/距离耗尽即消失 |
 | 墙体/边界 | 不可破坏、不可击穿；镜面反射（竖直面 vx 反向、水平面 vy 反向、角点双反）；坦克贴墙滑动 |
 | 自伤 | 首次反弹前不击中发射者；**首次反弹后可击中任何人，包括发射者自己（自伤 1 HP）**；`damage` 只计对他人伤害，`damageTaken` 计自己受到的（含自伤），`kills` 只计击杀他人 |
-| 时间 | 单局上限 180s（3 分钟）；局间 5s；倒计时 3s；准备确认 180s；**沉默/思考慢不判负**（计划到期仅安全停火待机）；断线/leave 判负整场；`durationMs`/`survivedMs` 只统计 playing tick |
+| 时间 | 单局上限 180s（3 分钟）；局间 5s；倒计时 3s；准备确认 **120s**；**沉默/思考慢不判负**（计划到期仅安全停火并 Linger 守势）；断线/leave 判负整场；`durationMs`/`survivedMs` 只统计 playing tick |
 | 分数 | 每局 `points = 人数 − 名次`；三局累加；同分比总击杀、总伤害、种子哈希 |
 
 ## 状态里有什么
