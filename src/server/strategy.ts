@@ -240,16 +240,17 @@ export function bulletSelfDanger(me: TankState, bearingDeg: number, walls: Wall[
     // check self intersection after at least one bounce (skip initial launch)
     if (bounces >= 1 && seg > 0) {
       const margin = RULES.tank.radius + RULES.bullet.radius + 20;
-      // swept prediction: sample bullet segment against self position at same flight time (moving tank)
-      const samples = 5;
-      for (let k = 0; k < samples; k++) {
-        const frac = k / (samples - 1);
-        const sDist = seg * frac;
-        const tTime = (traveled + sDist) / RULES.bullet.speed;
-        const sx = me.x + vx * tTime, sy = me.y + vy * tTime;
-        const bx = x + dx * sDist, by = y + dy * sDist;
-        if (Math.hypot(sx - bx, sy - by) <= margin) return true;
-      }
+      // analytic closest approach between bullet segment and moving tank (continuous swept check)
+      const bulletVx = dx * RULES.bullet.speed, bulletVy = dy * RULES.bullet.speed;
+      const t0 = traveled / RULES.bullet.speed;
+      const relX0 = x - (me.x + vx * t0), relY0 = y - (me.y + vy * t0);
+      const relVx = bulletVx - vx, relVy = bulletVy - vy;
+      const relV2 = relVx * relVx + relVy * relVy;
+      const tSeg = seg / RULES.bullet.speed;
+      let tau = relV2 > 1e-9 ? -(relX0 * relVx + relY0 * relVy) / relV2 : 0;
+      tau = Math.max(0, Math.min(tSeg, tau));
+      const closestX = relX0 + relVx * tau, closestY = relY0 + relVy * tau;
+      if (Math.hypot(closestX, closestY) <= margin) return true;
     }
     traveled += seg;
     if (traveled >= maxDist - 1 || !Number.isFinite(bestT)) return false;

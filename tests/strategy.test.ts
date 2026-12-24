@@ -45,3 +45,10 @@ test("strategy: boundary bounce self-danger detected", () => {
 });
 
 test("rules default HP is 4 unless TANK_HP overrides", () => { assert.equal(RULES.tank.hp, 4); });
+
+test("strategy: swept bulletSelfDanger handles moving self after bounce", () => {
+  const nearRight = { ...me, x: 900, y: 480, hullDeg: 0 } as TankState;
+  assert.equal(bulletSelfDanger(nearRight, 0, [], 0, 0), true);
+  assert.equal(bulletSelfDanger(nearRight, 0, [], 150, 0), true);
+  assert.equal(bulletSelfDanger(nearRight, 0, [], 0, 150), false); // perpendicular dodge at 60px from wall
+});

@@ -221,6 +221,7 @@ export class Manager {
   private readonly roundPrepTimeoutMs: number;
   private waiters: Array<{ key: string; match: ActiveMatch; until: Set<string>; resolve: (v: Record<string, unknown>) => void; timer: NodeJS.Timeout }> = [];
   private lastAuditBySeat: Map<number, Record<string, number>> = new Map();
+  private lastSeatByKey: Map<string, number> = new Map();
 
   constructor(opts?: { port?: number }) {
     this.port = opts?.port ?? Number(process.env.PORT ?? 3000);
@@ -828,11 +829,14 @@ export class Manager {
   getFeedbackContext(key: string): Record<string, unknown> {
     const s = this.sessions.get(key);
     const matchId = this.activeMatch?.matchId ?? this.lastResult?.matchId ?? null;
-    const seat = s?.matchSeat;
-    const lastRound = this.lastResult?.payload ? (this.lastResult.payload.round ?? this.lastResult.payload.totalRounds) : null;
-    const audit = this.activeMatch ? (seat !== undefined ? this.activeMatch.audit.get(seat) : undefined) : (seat !== undefined ? this.lastAuditBySeat.get(seat) : undefined);
+    const seat = s?.matchSeat ?? (s ? this.lastSeatByKey.get(key) : undefined);
+    const rounds = Array.isArray(this.lastResult?.payload.rounds) ? (this.lastResult!.payload.rounds as Array<Record<string, unknown>>) : [];
+    const lastRound = rounds.length ? (rounds[rounds.length - 1]!.round ?? null) : (this.lastResult?.payload.completedRounds ?? null);
+    const audit = this.activeMatch
+      ? ((seat !== undefined ? this.activeMatch.audit.get(seat) : undefined))
+      : (matchId !== null && seat !== undefined ? this.lastAuditBySeat.get(seat) : undefined);
     return {
-      ...(s ? { seat: s.matchSeat, name: s.name, model: s.model, state: s.state } : {}),
+      ...(s ? { seat: s.matchSeat ?? this.lastSeatByKey.get(key), name: s.name, model: s.model, state: s.state } : {}),
       matchId, round: this.activeMatch?.round ?? lastRound ?? null, phase: this.activeMatch?.phase ?? null,
       audit: audit ? { ...audit } : null,
       rulesVersion: RULES_VERSION, hp: RULES.tank.hp, roundMs: this.roundMs, totalRounds: RULES.maxRounds,
@@ -894,6 +898,7 @@ export class Manager {
     participants.forEach((s, seat) => {
       s.state = "in_match";
       s.matchSeat = seat;
+      this.lastSeatByKey.set(s.key, seat);
       s.startDelivered = false;
       s.readyCheckDelivered = false;
       s.lastEventSeq = 0;
@@ -1183,15 +1188,17 @@ export class Manager {
   }
 
   private buildRoundAuditDelta(match: ActiveMatch): Array<Record<string, unknown>> {
-    const out = match.players.map((p) => {
+    return match.players.map((p) => {
       const cur = match.audit.get(p.seat) ?? {};
       const base = match.roundAuditBase.get(p.seat) ?? {};
       const delta: Record<string, number> = {};
       for (const k of Object.keys(cur)) delta[k] = (cur[k] ?? 0) - (base[k] ?? 0);
       return { seat: p.seat, name: p.name, ...delta };
     });
+  }
+
+  private commitRoundAuditBase(match: ActiveMatch): void {
     for (const p of match.players) match.roundAuditBase.set(p.seat, { ...(match.audit.get(p.seat) ?? {}) });
-    return out;
   }
 
   private makeLinger(last: PlanStep): PlanStep {
@@ -1449,8 +1456,8 @@ export class Manager {
 
   private estimateSelfVel(me: TankState, throttle: number): { vx: number; vy: number } {
     let sp = me.speed ?? 0;
-    if (throttle > 0.2) sp = Math.max(sp, 110);
-    else if (throttle < -0.2) sp = Math.min(sp, -70);
+    if (throttle > 0.2) sp = Math.max(sp, throttle * RULES.tank.speedFwd);
+    else if (throttle < -0.2) sp = Math.min(sp, throttle * RULES.tank.speedBack);
     const rad = ((me.hullDeg ?? 0) * Math.PI) / 180;
     return { vx: Math.cos(rad) * sp, vy: Math.sin(rad) * sp };
   }
@@ -2074,6 +2081,7 @@ export class Manager {
       auditTotal: this.buildAudit(match),
       ...(nextPreview ? { nextRound: nextPreview } : {}),
     };
+    this.commitRoundAuditBase(match);
     match.roundResults.push({ ...payload });
     if (!emit) return;
     console.log(JSON.stringify({
@@ -2255,7 +2263,7 @@ export class Manager {
     this.notifyKindWaiters(match, "round_end");
     this.notifyKindWaiters(match, "match_end");
     const timer = setTimeout(() => {
-      if (this.lastResult?.matchId === match.matchId) this.lastResult = null;
+      if (this.lastResult?.matchId === match.matchId) { this.lastResult = null; this.lastAuditBySeat.clear(); }
     }, 15_000);
     timer.unref?.();
     console.log(JSON.stringify({
@@ -2302,6 +2310,7 @@ export class Manager {
   }
 
   private cancelMatch(match: ActiveMatch, reason: "not_enough_players" | "all_forfeited" | "ready_timeout"): void {
+    this.lastAuditBySeat.clear();
     if (this.activeMatch !== match) return;
     match.ended = true;
     this.activeMatch = null;
