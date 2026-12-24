@@ -75,6 +75,15 @@ MCP 工具：`tank_plan`（推荐）、`tank_act`（单步快捷方式）、`tan
 - 任一玩家断线/离开 → 整场立即结束，被判负者最后，其余按当前累计积分/击杀/伤害/种子哈希排名。
 - 测试用环境变量（仅测试）：`TANK_ROUND_MS`、`TANK_INTERMISSION_MS`、`TANK_COUNTDOWN_MS`。
 
+## 5b. 观众开场不冷场（v1.3 产品修订）
+
+- **第 1 局**：`ready_check` 后先 `tank_plan(round:1,seed)` 交开场计划再 `tank_ready`；**全员 ready 且全员有计划**才倒计时 → 开打第一 tick 就有动作。
+- **第 2/3 局**：`round_end` 立即带 `nextRound{round,seed,walls,wallGrid,spawns}` 新图预览；`intermission` 接受预交下一局计划（必须带下一局 round/seed）；全员提交或 30s 截止 → 3s 倒计时 → 开局立即执行。
+- **Linger**：计划跑完保留最后一步 `track/fire:"los"/evade` 姿态（移动归零）直到新计划，不会完全呆住。
+- **延迟遥测**：`planAck` 返回 `yourLastPlanGapMs/suggestedPlanMs`，模型按自身回合延迟写下一份计划（上限 45s）。
+- **evade:true**：步骤内服务端 30Hz 检测 1.2s 内来袭子弹并横移闪避（模型决定开启）。
+- `mcp_cli` 会话存 `<state>.mcp-session.json`，`observe > state.json` 不再覆盖会话；state 总含 walls。
+
 ## 6. 文件与测试
 
 - `src/server/manager.ts`：三局状态机、限时计划引擎（步进/replace/append/reaction）、积分汇总

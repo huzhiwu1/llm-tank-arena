@@ -181,12 +181,25 @@ test("WS full 3-round match: ready → plan replace/append/reaction → round_en
   assert.equal(readyA.seat, 0);
   assert.equal(readyB.seat, 1);
 
+  // Opening plans are submitted during preparing (before/after ready); countdown waits for all ready + all planned.
+  a.ws.send({ type: "plan", round: 1, seed: readyA.seed, steps: [{ ...sampleStep, durationMs: 9000 }], note: "round1 opening" });
+  const prepPlanA = await a.ws.next((m) => m.type === "ready_waiting" && m.planAck);
+  assert.equal(prepPlanA.planAck.accepted, true);
+  assert.equal(prepPlanA.planAck.mode, "replace");
+  assert.equal(prepPlanA.planAck.appliedRound, 1);
+  assert.equal(prepPlanA.planAck.appliedSeed, readyA.seed);
+  assert.equal(prepPlanA.planAck.note, "round1 opening");
+  b.ws.send({ type: "plan", round: 1, seed: readyB.seed, steps: [{ durationMs: 9000, throttle: 0, turn: 0.2, turret: 45, fire: false }] });
+  const prepPlanB = await b.ws.next((m) => m.type === "ready_waiting" && m.planAck);
+  assert.equal(prepPlanB.planAck.accepted, true);
+
   a.ws.send({ type: "ready" });
   const ackA = await a.ws.next((m) => m.type === "ready_ack");
   assert.equal(ackA.allReady, false);
   b.ws.send({ type: "ready" });
   const ackB = await b.ws.next((m) => m.type === "ready_ack");
   assert.equal(ackB.allReady, true);
+  assert.equal(ackB.allPlanned, true);
   const startedA = await a.ws.next((m) => m.type === "match_started");
   const startedB = await b.ws.next((m) => m.type === "match_started");
   assert.equal(startedA.round, 1);
@@ -199,16 +212,7 @@ test("WS full 3-round match: ready → plan replace/append/reaction → round_en
   assert.equal(specStart.totalRounds, 3);
   assert.equal(specStart.players.length, 2);
 
-  // During countdown: plan accepted and acknowledged; state carries plan summary.
-  a.ws.send({ type: "plan", steps: [sampleStep], note: "round1 opening" });
-  const planResp = await a.ws.next((m) => m.type === "countdown" || m.type === "state" || m.type === "error");
-  assert.notEqual(planResp.type, "error");
-  assert.equal(planResp.planAck.accepted, true);
-  assert.equal(planResp.planAck.mode, "replace");
-  assert.equal(planResp.planAck.startsInMs, 0);
-  assert.equal(planResp.planAck.note, "round1 opening");
-
-  // advance-style reaction+plan (immediate reaction + follow-up plan)
+  // During countdown: reaction+plan (immediate reaction + follow-up plan)
   a.ws.send({
     type: "plan",
     reaction: [{ durationMs: 150, throttle: -1, turn: 0, turret: 200, fire: false }],
@@ -222,21 +226,21 @@ test("WS full 3-round match: ready → plan replace/append/reaction → round_en
   assert.ok(reactResp.planAck.planStartsInMs > 0);
   assert.equal(reactResp.planAck.discardedRemainingMs >= 0, true);
 
-  // append queues after currently executing plan
-  a.ws.send({ type: "plan", mode: "append", steps: [{ durationMs: 300, throttle: 0, turn: -0.4, turret: 180, fire: false }], note: "append tail" });
-  const appendResp = await a.ws.next((m) => (m.type === "state" || m.type === "countdown") && m.planAck);
+  // append queues after currently executing plan (B's prepared plan is still running: 9s)
+  b.ws.send({ type: "plan", mode: "append", steps: [{ durationMs: 300, throttle: 0, turn: -0.4, turret: 180, fire: false }], note: "append tail" });
+  const appendResp = await b.ws.next((m) => (m.type === "state" || m.type === "countdown") && m.planAck);
   assert.equal(appendResp.planAck.mode, "append");
   assert.equal(appendResp.planAck.queued, true);
   assert.ok(appendResp.planAck.startsInMs > 0);
-  assert.equal(appendResp.planAck.stepsRemaining, 3);
+  assert.equal(appendResp.planAck.stepsRemaining, 2);
 
   // append incompatible with reaction
   a.ws.send({ type: "plan", mode: "append", reaction: [{ durationMs: 150, throttle: 0, turn: 0, turret: 0, fire: false }], steps: [{ durationMs: 200, throttle: 0, turn: 0, turret: 0, fire: false }] });
   const badReactAppend = await a.ws.next((m) => m.type === "error");
   assert.equal(badReactAppend.code, "invalid_plan");
 
-  // invalid plan: missing fire
-  a.ws.send({ type: "plan", steps: [{ durationMs: 300, throttle: 0, turn: 0, turret: 0 }] });
+  // invalid plan: missing turret AND track
+  a.ws.send({ type: "plan", steps: [{ durationMs: 300, throttle: 0, turn: 0 }] });
   const badPlan = await a.ws.next((m) => m.type === "error");
   assert.equal(badPlan.code, "invalid_plan");
 
@@ -271,32 +275,39 @@ test("WS full 3-round match: ready → plan replace/append/reaction → round_en
   assert.equal(r1.ranking[0].points, 1);
   assert.equal(r1.ranking[1].points, 0);
   assert.deepEqual(r1.scores.map((s: AnyMsg) => s.points).sort(), [0, 1]);
+  assert.ok(r1.nextRound, "round_end carries nextRound preview map/seed/spawns");
+  assert.equal(r1.nextRound.round, 2);
+  // Inter-round planning: submit next-round plans during intermission using nextRound preview
+  a.ws.send({ type: "plan", round: 2, seed: r1.nextRound.seed, steps: [{ durationMs: 9000, throttle: 0, turn: 0.3, turret: 180, fire: false }], note: "r2" });
+  const interA = await a.ws.next((m) => m.type === "intermission" && m.planAck);
+  assert.equal(interA.planAck.appliedRound, 2);
+  assert.equal(interA.planAck.preparedForNextRound, true);
+  assert.ok(interA.nextRound && interA.nextRound.seed === r1.nextRound.seed);
+  b.ws.send({ type: "plan", round: 2, seed: r1.nextRound.seed, steps: [{ durationMs: 9000, throttle: 0, turn: -0.3, turret: 0, fire: false }], note: "b2" });
+  await b.ws.next((m) => m.type === "intermission" && m.planAck);
   await spec.next((m) => m.type === "round_end" && m.round === 1, 5000);
-  const specInter = await spec.next((m) => m.type === "match_started" && m.round === 2, 3000).catch(async () => {
-    // spectators may receive intermission info? they receive match_started push after intermission
-    return spec.next((m) => m.type === "match_started" && m.round === 2, 3000);
-  });
+  const specInter = await spec.next((m) => m.type === "match_started" && m.round === 2, 4000);
   assert.equal(specInter.round, 2);
 
-  const start2 = await a.ws.next((m) => m.type === "match_started" && m.round === 2, 3000);
+  const start2 = await a.ws.next((m) => m.type === "match_started" && m.round === 2, 4000);
   assert.equal(start2.totalRounds, 3);
   assert.equal(start2.scores.length, 2);
-  await b.ws.next((m) => m.type === "match_started" && m.round === 2, 3000);
-  // new round requires fresh plan; submit via append? No active plan → replace-like; check plan
-  a.ws.send({ type: "plan", steps: [{ durationMs: 9000, throttle: 0, turn: 0.3, turret: 180, fire: false }], note: "r2" });
+  await b.ws.next((m) => m.type === "match_started" && m.round === 2, 4000);
   const st2 = await a.ws.next((m) => m.type === "state" && m.round === 2 && m.me?.plan?.note === "r2", 4000);
   assert.equal(st2.me.plan.note, "r2");
-  b.ws.send({ type: "plan", steps: [{ durationMs: 9000, throttle: 0, turn: -0.3, turret: 0, fire: false }] });
   await b.ws.next((m) => m.type === "state" && m.round === 2 && m.me?.plan !== null, 4000);
 
   const r2 = await a.ws.next((m) => m.type === "round_end" && m.round === 2, 5000);
   assert.equal(r2.round, 2);
   assert.equal(r2.ranking.length, 2);
-  const start3 = await a.ws.next((m) => m.type === "match_started" && m.round === 3, 3000);
+  assert.ok(r2.nextRound && r2.nextRound.round === 3);
+  a.ws.send({ type: "plan", round: 3, seed: r2.nextRound.seed, steps: [{ durationMs: 9000, throttle: 0, turn: 0, turret: 90, fire: false }] });
+  await a.ws.next((m) => m.type === "intermission" && m.planAck);
+  b.ws.send({ type: "plan", round: 3, seed: r2.nextRound.seed, steps: [{ durationMs: 9000, throttle: 0, turn: 0, turret: 270, fire: false }] });
+  await b.ws.next((m) => m.type === "intermission" && m.planAck);
+  const start3 = await a.ws.next((m) => m.type === "match_started" && m.round === 3, 4000);
   assert.equal(start3.round, 3);
-  await b.ws.next((m) => m.type === "match_started" && m.round === 3, 3000);
-  a.ws.send({ type: "plan", steps: [{ durationMs: 9000, throttle: 0, turn: 0, turret: 90, fire: false }] });
-  b.ws.send({ type: "plan", steps: [{ durationMs: 9000, throttle: 0, turn: 0, turret: 270, fire: false }] });
+  await b.ws.next((m) => m.type === "match_started" && m.round === 3, 4000);
   await a.ws.next((m) => m.type === "state" && m.round === 3 && m.me?.plan !== null, 4000);
   await b.ws.next((m) => m.type === "state" && m.round === 3 && m.me?.plan !== null, 4000);
 
@@ -346,8 +357,12 @@ test("preparing leave cancels+requeues; countdown disconnect ends match as forfe
   c.ws.send({ type: "join", name: "Carol" });
   await c.ws.next((m) => m.type === "queued");
   assert.equal((await fetch(`${base}/api/start`, { method: "POST" })).status, 200);
-  await c.ws.next((m) => m.type === "ready_check");
-  await d.ws.next((m) => m.type === "ready_check");
+  const readyC2 = await c.ws.next((m) => m.type === "ready_check");
+  const readyD2 = await d.ws.next((m) => m.type === "ready_check");
+  c.ws.send({ type: "plan", round: 1, seed: readyC2.seed, steps: [sampleStep] });
+  await c.ws.next((m) => m.type === "ready_waiting" && m.planAck);
+  d.ws.send({ type: "plan", round: 1, seed: readyD2.seed, steps: [sampleStep] });
+  await d.ws.next((m) => m.type === "ready_waiting" && m.planAck);
   c.ws.send({ type: "ready" });
   await c.ws.next((m) => m.type === "ready_ack");
   d.ws.send({ type: "ready" });
@@ -411,8 +426,16 @@ test("MCP smoke: playbook/rules/tank_plan reaction+append, 3-round result delive
   assert.equal(joined.type, "queued");
   const w = await startAgent("WsPeer", "ws-test");
   assert.equal((await fetch(`${base}/api/start`, { method: "POST" })).status, 200);
-  assertReadyCheck(await w.ws.next((m) => m.type === "ready_check"), 2);
-  assertReadyCheck(parse(await client.callTool({ name: "tank_observe", arguments: {} })), 2);
+  const wsReady = await w.ws.next((m) => m.type === "ready_check");
+  assertReadyCheck(wsReady, 2);
+  const mcpReady = parse(await client.callTool({ name: "tank_observe", arguments: {} }));
+  assertReadyCheck(mcpReady, 2);
+  // opening plans during preparing (gate: all ready + all planned before countdown)
+  w.ws.send({ type: "plan", round: 1, seed: wsReady.seed, steps: [{ durationMs: 9000, throttle: 0, turn: 0.1, turret: 0, fire: false }] });
+  await w.ws.next((m) => m.type === "ready_waiting" && m.planAck);
+  const mcpPrepPlan = parse(await client.callTool({ name: "tank_plan", arguments: { round: 1, seed: mcpReady.seed, steps: [{ durationMs: 2000, throttle: 0, turn: 0, track: 1, fire: "los" }] } }));
+  assert.equal(mcpPrepPlan.planAck.accepted, true);
+  assert.equal(mcpPrepPlan.planAck.appliedRound, 1);
 
   const ack = parse(await client.callTool({ name: "tank_ready", arguments: {} }));
   assert.equal(ack.type, "ready_ack");
@@ -456,10 +479,26 @@ test("MCP smoke: playbook/rules/tank_plan reaction+append, 3-round result delive
     }
     if (msg.type === "round_end") {
       assert.equal(msg.ranking.length, 2);
+      if (msg.nextRound) {
+        // WS peer also pre-submits its next-round plan during intermission
+        await w.ws.next((m) => m.type === "round_end" && m.round === msg.round, 3000);
+        w.ws.send({ type: "plan", round: msg.nextRound.round, seed: msg.nextRound.seed, steps: [{ durationMs: 9000, throttle: 0, turn: -0.2, turret: 90, fire: false }] });
+        const wPrep = await w.ws.next((m) => m.type === "intermission" && m.planAck, 3000);
+        assert.equal(wPrep.planAck.accepted, true);
+      }
     }
     if (msg.type === "match_started" && msg.round > 1) {
-      // submit a small plan for the new round
+      // submit a small plan for the new round (if not already prepared during intermission)
       await client.callTool({ name: "tank_plan", arguments: { steps: [{ durationMs: 9000, throttle: 0, turn: 0.2 * msg.round, turret: 180, fire: false }] } });
+    }
+    if (msg.type === "intermission" && msg.nextRound && !msg.preparedPlan) {
+      // inter-round preparation: pre-submit next round plan with nextRound preview
+      const prep = parse(await client.callTool({
+        name: "tank_plan",
+        arguments: { round: msg.nextRound.round, seed: msg.nextRound.seed, steps: [{ durationMs: 9000, throttle: 0, turn: 0.2 * msg.nextRound.round, turret: 180, fire: false }] },
+      }));
+      assert.equal(prep.planAck.accepted, true);
+      assert.equal(prep.planAck.preparedForNextRound, true);
     }
     if (msg.type === "match_end") { end = msg; break; }
     await delay(120);

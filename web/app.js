@@ -738,12 +738,14 @@ function onReadyUpdate(msg) {
       model: asStr(p.model, ''),
       color: safeColor(p.color, fallbackColor(i)),
       ready: p.ready === true,
+      planned: p.planned === true,
       forfeited: p.forfeited === true,
     };
   }).filter(Boolean).sort((a, b) => a.seat - b.seat);
   const readyCount = Math.max(0, Math.round(asNum(msg.readyCount, 0)));
   const total = Math.max(0, Math.round(asNum(msg.total, players.length)));
   const remainingMs = Math.max(0, asNum(msg.remainingMs, 0));
+  const plannedCount = Math.max(0, Math.round(asNum(msg.plannedCount, players.filter((p) => p.planned).length)));
 
   // Stop showing countdown when a new preparing phase arrives (e.g. after refresh).
   els.countdownOverlay.hidden = true;
@@ -753,9 +755,9 @@ function onReadyUpdate(msg) {
   view.phase = 'preparing';
   view.active = { matchId, phase: 'preparing' };
   view.startPendingUntil = 0;
-  setStageMeta('AI 准备确认中 · 全部确认后 3 秒倒计时');
+  setStageMeta('AI 制定开场计划中 · 全员就绪 + 计划齐后 3 秒倒计时');
 
-  setText(els.readySub, `${readyCount} / ${total} 已确认就绪 · 最长等待 ${Math.ceil(remainingMs / 1000)}s`);
+  setText(els.readySub, `${readyCount} / ${total} 已就绪 · ${plannedCount} / ${total} 计划已提交 · 最长等待 ${Math.ceil(remainingMs / 1000)}s`);
   els.readyList.textContent = '';
   for (const p of players) {
     const row = el('div', 'ready-row' + (p.forfeited ? ' is-gone' : p.ready ? ' is-ready' : ''));
@@ -764,7 +766,7 @@ function onReadyUpdate(msg) {
     dot.style.boxShadow = `0 0 8px ${p.color}`;
     row.append(dot, el('span', 'r-name', p.name));
     if (p.model) row.appendChild(el('span', 'r-model', p.model));
-    row.appendChild(el('span', 'r-status', p.forfeited ? '已离开' : p.ready ? '✓ 已就绪' : '… 准备中'));
+    row.appendChild(el('span', 'r-status', p.forfeited ? '已离开' : (p.ready && p.planned) ? '✓ 就绪+计划' : p.ready ? '… 写计划中' : p.planned ? '… 计划✓待确认' : '… 准备中'));
     els.readyList.appendChild(row);
   }
   els.readyOverlay.hidden = false;
@@ -1122,7 +1124,10 @@ function onIntermission(msg) {
   const round = Math.max(1, Math.round(asNum(msg.round, 1)));
   const totalRounds = Math.max(1, Math.round(asNum(msg.totalRounds, 3)));
   const nextIn = Math.max(0, asNum(msg.nextRoundInMs, 0));
-  setStageMeta(`第 ${round}/${totalRounds} 局结束 · ${(nextIn / 1000).toFixed(1)} 秒后进入下一局`);
+  const planned = asNum(msg.plannedCount, -1);
+  const total = Math.max(1, asNum(msg.nextRound ? msg.nextRound.round : 0, 1));
+  const planTxt = planned >= 0 ? ` · 下一局计划 ${planned}/${total} 已提交` : '';
+  setStageMeta(`第 ${round}/${totalRounds} 局结束 · 局间准备${planTxt}（最多 ${(nextIn / 1000).toFixed(0)}s）`);
 }
 function onMatchEnd(msg) {
   const now = performance.now();

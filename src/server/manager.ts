@@ -36,6 +36,7 @@ export interface Session {
   matchSeat?: number;
   /** 本轮 round_end 是否已送达（MCP 延迟下发用；WS 在推送时直接标记） */
   lastRoundDelivered: number;
+  lastPlanAt?: number;
 }
 
 interface SeqEvent extends Record<string, unknown> {
@@ -86,6 +87,12 @@ interface ActiveMatch {
   readyDeadlineAt: number;
   countdownEndsAt: number;
   intermissionEndsAt: number;
+  intermissionMinEndsAt: number;
+  intermissionDeadline: number;
+  nextSim?: Simulation;
+  nextSeed?: number;
+  lingers: Map<number, PlanStep>;
+  roundStartedAt: number;
   startedAt: number;
   lastTickAt: number;
   events: SeqEvent[];
@@ -300,6 +307,7 @@ export class Manager {
       return errorMsg("not_in_round", "当前不在倒计时/对局中，不能下指令；请等待 match_started");
     }
     match.plans.delete(seat);
+    match.lingers.delete(seat);
     const result = match.sim.applyCommand(seat, raw);
     if (!result.accepted) return errorMsg("invalid_command", result.error ?? "非法指令");
     return this.buildCurrentResponse(s);
@@ -319,21 +327,25 @@ export class Manager {
     const seat = s.matchSeat;
     if (seat === undefined) return errorMsg("not_in_match", "当前席位不在对局中");
     const prepPlan = match.phase === "preparing" && s.readyCheckDelivered;
-    if (match.phase !== "countdown" && match.phase !== "playing" && !prepPlan) {
-      return errorMsg("not_in_round", "当前不在准备/倒计时/对局中，不接受计划（读完 ready_check 后可先交开场计划再 tank_ready；局间等下一局 match_started）");
+    const interPlan = match.phase === "intermission" && !!match.nextSim && match.nextSeed !== undefined;
+    if (match.phase !== "countdown" && match.phase !== "playing" && !prepPlan && !interPlan) {
+      return errorMsg("not_in_round", "当前不在准备/倒计时/对局/局间预计划阶段，不接受计划（读完 ready_check 可先交开场计划再 tank_ready；局间可预交下一局计划；或等 match_started）");
     }
     const parsed = this.parsePlan(raw);
     if (!parsed.ok) return errorMsg(parsed.code, parsed.error);
     const rawObj = raw as Record<string, unknown>;
-    if (rawObj.round !== undefined) {
-      if (typeof rawObj.round !== "number" || rawObj.round !== match.round) {
-        return errorMsg("stale_plan", `计划基于旧 round=${String(rawObj.round)}，当前已是 round=${match.round}（新地图/新出生点）；请重新 tank_observe 后再规划`);
+    const targetRound = interPlan ? match.round + 1 : match.round;
+    const targetSeed = interPlan ? match.nextSeed! : match.seed;
+    if (interPlan) {
+      if (rawObj.round !== targetRound || rawObj.seed !== targetSeed) {
+        return errorMsg("stale_plan", `局间预交下一局计划必须带 round=${targetRound}, seed=${targetSeed}（见 round_end.nextRound）；收到 round=${String(rawObj.round)} seed=${String(rawObj.seed)}`);
       }
-    }
-    if (rawObj.seed !== undefined) {
-      if (typeof rawObj.seed !== "number" || rawObj.seed !== match.seed) {
-        return errorMsg("stale_plan", `计划基于旧 seed=${String(rawObj.seed)}，当前 round=${match.round} seed=${match.seed}（地图已换）；请重新 tank_observe 后再规划`);
-      }
+    } else if (match.phase === "preparing") {
+      if (rawObj.round !== undefined && (typeof rawObj.round !== "number" || rawObj.round !== targetRound)) return errorMsg("stale_plan", `开场计划 round 应为 ${targetRound}`);
+      if (rawObj.seed !== undefined && (typeof rawObj.seed !== "number" || rawObj.seed !== targetSeed)) return errorMsg("stale_plan", `开场计划 seed 应为 ${targetSeed}（见 ready_check.seed）`);
+    } else {
+      if (rawObj.round !== undefined && (typeof rawObj.round !== "number" || rawObj.round !== targetRound)) return errorMsg("stale_plan", `计划基于旧 round=${String(rawObj.round)}，当前已是 round=${targetRound}（新地图/新出生点）；请重新 tank_observe 后再规划`);
+      if (rawObj.seed !== undefined && (typeof rawObj.seed !== "number" || rawObj.seed !== targetSeed)) return errorMsg("stale_plan", `计划基于旧 seed=${String(rawObj.seed)}，当前 round=${targetRound} seed=${targetSeed}（地图已换）；请重新 tank_observe 后再规划`);
     }
     let mode: "replace" | "append" = "replace";
     if (rawObj.mode !== undefined) {
@@ -395,9 +407,12 @@ export class Manager {
         ticksRemaining: stepTicks(first),
         note: parsed.note,
       };
+      match.lingers.delete(seat);
       match.plans.set(seat, plan);
-      if (this.isReactiveStep(first)) this.applyReactiveStep(match, seat, first, match.sim.snapshot());
-      else this.applyStep(match, seat, first, plan.ticksRemaining);
+      if (!interPlan) {
+        if (this.isReactiveStep(first)) this.applyReactiveStep(match, seat, first, match.sim.snapshot());
+        else this.applyStep(match, seat, first, plan.ticksRemaining);
+      }
       const totalTicks = parsed.steps.reduce((sum, st) => sum + stepTicks(st), 0);
       const reactionTicks = parsed.steps.slice(0, parsed.reactionSteps).reduce((sum, st) => sum + stepTicks(st), 0);
       ack = {
@@ -418,12 +433,18 @@ export class Manager {
         ...(previousRemainingMs > 0 ? { warning: `replace 丢弃了旧计划剩余 ${previousRemainingMs}ms；想接着执行请用 mode:"append"` } : {}),
       };
     }
-    ack.appliedRound = match.round;
-    ack.appliedSeed = match.seed;
-    const remainingRoundMs = Math.max(0, Math.round(match.sim.roundMs - match.sim.tick * TICK_MS));
+    ack.appliedRound = targetRound;
+    ack.appliedSeed = targetSeed;
+    const planNow = Date.now();
+    const gapMs = Math.max(0, planNow - (s.lastPlanAt ?? match.roundStartedAt ?? match.startedAt));
+    s.lastPlanAt = planNow;
+    ack.yourLastPlanGapMs = Math.round(gapMs);
+    ack.suggestedPlanMs = clampNum(Math.round(gapMs * 1.25 + 2000), 8000, RULES.plan.totalMaxMs);
+    const remainingRoundMs = interPlan ? Math.round(this.roundMs) : Math.max(0, Math.round(match.sim.roundMs - match.sim.tick * TICK_MS));
     ack.remainingRoundMs = remainingRoundMs;
+    if (interPlan) ack.preparedForNextRound = true;
     const ackStarts = Number(ack.startsInMs ?? ack.planStartsInMs ?? 0);
-    if (ackStarts + parsed.totalDurationMs > remainingRoundMs + 150) {
+    if (!interPlan && ackStarts + parsed.totalDurationMs > remainingRoundMs + 150) {
       ack.warning = `计划时长 ${parsed.totalDurationMs}ms 超过本局剩余 ${remainingRoundMs}ms${ack.warning ? "；" + ack.warning : ""}`;
     }
     console.log(JSON.stringify({
@@ -431,6 +452,8 @@ export class Manager {
       mode: ack.mode, steps: parsed.steps.length, totalMs: parsed.totalDurationMs,
       startsInMs: ack.startsInMs, note: parsed.note || undefined,
     }));
+    if (match.phase === "preparing") this.maybeBeginCountdown(match);
+    else if (match.phase === "intermission") this.maybeStartNextRound(match);
     const res = this.buildCurrentResponse(s);
     if (res && typeof res === "object" && res.type !== "error") {
       res.planAck = ack;
@@ -486,7 +509,8 @@ export class Manager {
         return { ok: false, code: "invalid_plan", error: `steps[${i}] 必须提供 turret 或 track` };
       }
       let fireVal: boolean | "los";
-      if (typeof o.fire === "boolean") fireVal = o.fire;
+      if (o.fire === undefined) fireVal = false;
+      else if (typeof o.fire === "boolean") fireVal = o.fire;
       else if (o.fire === "los") fireVal = "los";
       else return { ok: false, code: "invalid_plan", error: `steps[${i}].fire 必须是 boolean 或 "los"` };
       if (fireVal === "los" && !hasTrack) return { ok: false, code: "invalid_plan", error: `steps[${i}].fire="los" 需要同时提供 track` };
@@ -555,23 +579,25 @@ export class Manager {
     if (!match.readySeats.has(seat)) {
       match.readySeats.add(seat);
       const next = this.readySummary(match);
-      if (next.total >= 2 && next.readyCount >= next.total) {
-        const ack: Record<string, unknown> = {
-          type: "ready_ack", matchId: match.matchId, seat, name: s.name ?? "",
-          readyCount: next.readyCount, total: next.total, allReady: true,
-        };
-        queueMicrotask(() => {
-          if (this.activeMatch === match && !match.ended && match.phase === "preparing") this.beginCountdown(match);
-        });
-        return ack;
-      }
-      this.broadcastReady(match);
+      const ps = this.planningSummary(match);
+      const ack: Record<string, unknown> = {
+        type: "ready_ack", matchId: match.matchId, seat, name: s.name ?? "",
+        readyCount: next.readyCount, total: next.total,
+        allReady: next.total >= 2 && next.readyCount >= next.total,
+        plannedCount: ps.plannedCount, allPlanned: ps.allPlanned, waitingForPlans: ps.waitingForPlans,
+        message: ps.allPlanned ? undefined : "已就绪；请先 tank_plan 提交本局开场计划（round=1, seed），全员就绪且都有计划后才开始 3 秒倒计时",
+      };
+      this.maybeBeginCountdown(match);
+      return ack;
     }
+    this.broadcastReady(match);
     const cur = this.readySummary(match);
+    const ps = this.planningSummary(match);
     return {
       type: "ready_ack", matchId: match.matchId, seat, name: s.name ?? "",
       readyCount: cur.readyCount, total: cur.total,
       allReady: cur.total >= 2 && cur.readyCount >= cur.total,
+      plannedCount: ps.plannedCount, allPlanned: ps.allPlanned, waitingForPlans: ps.waitingForPlans,
     };
   }
 
@@ -590,7 +616,8 @@ export class Manager {
         send(this.buildSpectatorReady(match));
       } else if (match.phase === "intermission") {
         send(this.roundEndPayload(match, match.round));
-        conn.send({ type: "intermission", matchId: match.matchId, round: match.round, totalRounds: match.totalRounds, nextRoundInMs: Math.max(0, Math.round(match.intermissionEndsAt - Date.now())), scores: this.buildScores(match) });
+        const ps0 = this.planningSummary(match);
+        conn.send({ type: "intermission", matchId: match.matchId, round: match.round, totalRounds: match.totalRounds, nextRoundInMs: Math.max(0, Math.round(match.intermissionDeadline - Date.now())), nextRound: match.nextSim && match.nextSeed !== undefined ? { round: match.round + 1, seed: match.nextSeed, walls: match.nextSim.walls, wallGrid: this.buildWallGridFromSim(match.nextSim), spawns: match.players.map((p) => ({ seat: p.seat, name: p.name, model: p.model, ...match.nextSim!.spawnOf(p.seat) })), maxPlanMs: RULES.plan.totalMaxMs } : null, plannedCount: ps0.plannedCount, allPlanned: ps0.allPlanned, scores: this.buildScores(match) });
       } else {
         send(this.buildSpectatorMatchStarted(match));
         if (match.phase === "playing") send(this.buildSpectateState(conn, match));
@@ -653,7 +680,9 @@ export class Manager {
       matchId, matchSeed: seed, seed, players, seatKeys: participants.map((s) => s.key), sim,
       round: 1, totalRounds: RULES.maxRounds, phase: "preparing",
       readySeats: new Set(), readyDeadlineAt: Date.now() + RULES.readyTimeoutMs,
-      countdownEndsAt: 0, intermissionEndsAt: 0, startedAt: Date.now(), lastTickAt: Date.now(),
+      countdownEndsAt: 0, intermissionEndsAt: 0, intermissionMinEndsAt: 0, intermissionDeadline: 0,
+      lingers: new Map(), roundStartedAt: Date.now(),
+      startedAt: Date.now(), lastTickAt: Date.now(),
       events: [], nextEventSeq: 1, ended: false, plans: new Map(), totals,
       forfeitedSeats: new Set(), roundResults: [], playingDurationMs: 0,
     };
@@ -669,6 +698,7 @@ export class Manager {
       s.pendingResult = null;
       s.pendingNotice = null;
       s.lastRoundDelivered = 0;
+      s.lastPlanAt = Date.now();
       s.lastSeen = Date.now();
       if (s.kind === "ws") s.send(this.buildReadyCheckForAgent(s, match));
     });
@@ -710,25 +740,27 @@ export class Manager {
   private startNextRound(match: ActiveMatch): void {
     if (this.activeMatch !== match || match.ended) return;
     const nextRound = match.round + 1;
-    const seed = randomBytes(4).readUInt32BE(0);
-    let sim: Simulation;
-    try {
-      sim = new Simulation({ seed, players: match.players, roundMs: this.roundMs });
-    } catch (err) {
-      // 极端情况下新图生成失败：重试一次，否则取消本场
-      try { sim = new Simulation({ seed: seed ^ 0x9e3779b9, players: match.players, roundMs: this.roundMs }); }
-      catch {
-        this.cancelMatch(match, "all_forfeited");
-        void err;
-        return;
-      }
+    let sim = match.nextSim;
+    let seed = match.nextSeed;
+    if (!sim) {
+      seed = randomBytes(4).readUInt32BE(0);
+      try { sim = new Simulation({ seed, players: match.players, roundMs: this.roundMs }); }
+      catch { try { sim = new Simulation({ seed: seed ^ 0x9e3779b9, players: match.players, roundMs: this.roundMs }); } catch { this.cancelMatch(match, "all_forfeited"); return; } }
+      for (const fseat of match.forfeitedSeats) sim.forfeitSeat(fseat, "forfeit");
     }
-    // 已在整场判负的席位在后续局同样保持判负
-    for (const seat of match.forfeitedSeats) sim.forfeitSeat(seat, "forfeit");
     match.round = nextRound;
-    match.seed = seed;
+    match.seed = seed!;
     match.sim = sim;
-    match.plans.clear();
+    match.nextSim = undefined;
+    match.nextSeed = undefined;
+    match.lingers.clear();
+    // 局间预交的计划直接在新局 tick0 生效
+    for (const [seat, plan] of match.plans) {
+      const first = plan.steps[plan.index];
+      if (!first) continue;
+      if (this.isReactiveStep(first)) this.applyReactiveStep(match, seat, first, sim.snapshot());
+      else this.applyStep(match, seat, first, plan.ticksRemaining);
+    }
     this.beginCountdown(match);
   }
 
@@ -743,7 +775,10 @@ export class Manager {
       return;
     }
     if (match.phase === "intermission") {
-      if (now >= match.intermissionEndsAt) {
+      const activeSeats = match.players.filter((p) => !match.forfeitedSeats.has(p.seat)).map((p) => p.seat);
+      const allPrepared = activeSeats.length >= 2 && activeSeats.every((seat) => match.plans.has(seat));
+      const canStart = allPrepared && now >= match.intermissionMinEndsAt;
+      if (canStart || now >= match.intermissionDeadline) {
         if (match.round >= match.totalRounds) this.finishMatchFinal(match, "timeout");
         else this.startNextRound(match);
       }
@@ -752,6 +787,7 @@ export class Manager {
     if (match.phase === "countdown") {
       if (now < match.countdownEndsAt) return;
       match.phase = "playing";
+      match.roundStartedAt = now;
     }
     // playing：先推进计划步，再推进 30Hz 世界，再扣减计划 tick。
     this.advancePlans(match);
@@ -880,6 +916,11 @@ export class Manager {
       if (!snap) snap = match.sim.snapshot();
       this.applyReactiveStep(match, seat, step, snap);
     }
+    for (const [seat, linger] of match.lingers) {
+      if (match.plans.has(seat)) { match.lingers.delete(seat); continue; }
+      if (!snap) snap = match.sim.snapshot();
+      this.applyReactiveStep(match, seat, linger, snap);
+    }
   }
 
   private applyStepCommand(match: ActiveMatch, seat: number, step: PlanStep, ticks: number): void {
@@ -909,7 +950,17 @@ export class Manager {
       } else {
         const last = plan.steps[plan.index];
         match.plans.delete(seat);
-        this.stopSeat(match, seat, last?.turret ?? 0);
+        if (last && this.isReactiveStep(last)) {
+          // Linger：计划到期后不要变木头，保留最后一步的跟瞄/见射界开火/闪避姿态（移动归零）
+          match.lingers.set(seat, {
+            durationMs: 1000, throttle: 0, turn: 0, turret: last.turret, fire: last.fire,
+            ...(last.trackSeat !== undefined ? { trackSeat: last.trackSeat, lead: last.lead } : {}),
+            ...(last.evade ? { evade: true } : {}),
+          });
+        } else {
+          match.lingers.delete(seat);
+          this.stopSeat(match, seat, last?.turret ?? 0);
+        }
       }
     }
   }
@@ -922,7 +973,12 @@ export class Manager {
 
   private planSummary(match: ActiveMatch, seat: number): Record<string, unknown> | null {
     const plan = match.plans.get(seat);
-    if (!plan) return null;
+    if (!plan) {
+      if (match.lingers.has(seat)) {
+        return { lingering: true, currentStep: 0, totalSteps: 0, remainingSteps: 0, stepRemainingMs: 0, planRemainingMs: 0, note: "linger guard (track/fire/evade)" };
+      }
+      return null;
+    }
     let rem = plan.ticksRemaining;
     for (let i = plan.index + 1; i < plan.steps.length; i++) rem += stepTicks(plan.steps[i]!);
     return {
@@ -1132,6 +1188,18 @@ export class Manager {
     return msg;
   }
 
+  private buildWallGridFromSim(sim: Simulation): string[] {
+    const rows = Math.round(RULES.arena.height / RULES.arena.tile);
+    const cols = Math.round(RULES.arena.width / RULES.arena.tile);
+    const grid: string[][] = Array.from({ length: rows }, () => new Array<string>(cols).fill("."));
+    for (const w of sim.walls) {
+      const c = Math.round(w.x / RULES.arena.tile);
+      const r = Math.round(w.y / RULES.arena.tile);
+      if (r >= 0 && r < rows && c >= 0 && c < cols) grid[r]![c] = "#";
+    }
+    return grid.map((row) => row.join(""));
+  }
+
   private buildWallGrid(match: ActiveMatch): string[] {
     const rows = Math.round(RULES.arena.height / RULES.arena.tile);
     const cols = Math.round(RULES.arena.width / RULES.arena.tile);
@@ -1170,15 +1238,27 @@ export class Manager {
           serverTimeMs: Date.now(), readyDeadlineAtMs: match.readyDeadlineAt,
           readyDeadlineInMs: Math.max(0, Math.round(match.readyDeadlineAt - Date.now())),
           plan: this.planSummary(match, s.matchSeat),
-          message: "请先根据 ready_check 的地图/出生点写好开场计划并 tank_plan 提交（round=1, seed=当前），再调用 tank_ready() 确认；全员就绪后 3 秒倒计时会立刻执行你的计划。",
+          plannedCount: this.planningSummary(match).plannedCount,
+          allPlanned: this.planningSummary(match).allPlanned,
+          waitingForPlans: this.planningSummary(match).waitingForPlans,
+          message: "请先根据 ready_check 的地图/出生点写好开场计划并 tank_plan 提交（round=1, seed=当前），再调用 tank_ready() 确认；全员就绪且都有开场计划后 3 秒倒计时会立刻执行你的计划。",
         };
       }
       if (match.phase === "intermission") {
+        const ps = this.planningSummary(match);
         return {
           type: "intermission", matchId: match.matchId, round: match.round, totalRounds: match.totalRounds,
-          nextRoundInMs: Math.max(0, Math.round(match.intermissionEndsAt - Date.now())),
+          nextRoundInMs: Math.max(0, Math.round(match.intermissionDeadline - Date.now())),
+          nextRound: match.nextSim && match.nextSeed !== undefined ? {
+            round: match.round + 1, seed: match.nextSeed, walls: match.nextSim.walls,
+            wallGrid: this.buildWallGridFromSim(match.nextSim),
+            spawns: match.players.map((p) => ({ seat: p.seat, name: p.name, model: p.model, ...match.nextSim!.spawnOf(p.seat) })),
+            maxPlanMs: RULES.plan.totalMaxMs,
+          } : null,
+          preparedPlan: this.planSummary(match, s.matchSeat),
+          plannedCount: ps.plannedCount, allPlanned: ps.allPlanned, waitingForPlans: ps.waitingForPlans,
           scores: this.buildScores(match),
-          message: "本局结束，等待下一局开始（新地图/新出生点）；下一局 match_started 后再提交计划。",
+          message: "本局结束；已下发 nextRound 地图/seed：请立刻用 tank_plan(round=nextRound.round, seed=nextRound.seed) 预交下一局计划；全员提交或 30s 截止后进入下一局。",
         };
       }
       if (!s.startDelivered) return this.buildMatchStartedForAgent(s, match);
@@ -1196,6 +1276,48 @@ export class Manager {
     }
     if (s.state === "queued") return this.buildQueued(s);
     return { type: "idle", message: "调用 tank_join(name, model?) 加入等待队列" };
+  }
+
+  private activeSeatsOf(match: ActiveMatch): number[] {
+    return match.players.filter((p) => !match.forfeitedSeats.has(p.seat)).map((p) => p.seat);
+  }
+
+  private planningSummary(match: ActiveMatch): { plannedCount: number; allPlanned: boolean; waitingForPlans: number[] } {
+    const active = this.activeSeatsOf(match);
+    const waiting = active.filter((seat) => !match.plans.has(seat));
+    return { plannedCount: active.length - waiting.length, allPlanned: active.length > 0 && waiting.length === 0, waitingForPlans: waiting };
+  }
+
+  private maybeBeginCountdown(match: ActiveMatch): void {
+    if (this.activeMatch !== match || match.ended || match.phase !== "preparing") return;
+    const summary = this.readySummary(match);
+    const plans = this.planningSummary(match);
+    if (summary.total >= 2 && summary.readyCount >= summary.total && plans.allPlanned) {
+      queueMicrotask(() => {
+        if (this.activeMatch !== match || match.ended || match.phase !== "preparing") return;
+        const cs = this.readySummary(match);
+        const cp = this.planningSummary(match);
+        if (cs.total >= 2 && cs.readyCount >= cs.total && cp.allPlanned) this.beginCountdown(match);
+      });
+    } else {
+      this.broadcastReady(match);
+    }
+  }
+
+  private maybeStartNextRound(match: ActiveMatch): void {
+    if (this.activeMatch !== match || match.ended || match.phase !== "intermission") return;
+    const active = this.activeSeatsOf(match);
+    const allPrepared = active.length >= 2 && active.every((seat) => match.plans.has(seat));
+    if (allPrepared && Date.now() >= match.intermissionMinEndsAt) {
+      queueMicrotask(() => {
+        if (this.activeMatch !== match || match.ended || match.phase !== "intermission") return;
+        const a2 = this.activeSeatsOf(match);
+        if (a2.length >= 2 && a2.every((seat) => match.plans.has(seat))) {
+          if (match.round >= match.totalRounds) this.finishMatchFinal(match, "timeout");
+          else this.startNextRound(match);
+        }
+      });
+    }
   }
 
   private readySummary(match: ActiveMatch): { forfeited: Set<number>; activeSeats: number[]; readyCount: number; total: number } {
@@ -1276,9 +1398,11 @@ export class Manager {
       round: 1, totalRounds: match.totalRounds,
       players: match.players.map((p) => ({
         seat: p.seat, name: p.name, model: p.model, color: p.color,
-        ready: match.readySeats.has(p.seat), forfeited: summary.forfeited.has(p.seat),
+        ready: match.readySeats.has(p.seat), planned: match.plans.has(p.seat), forfeited: summary.forfeited.has(p.seat),
       })),
       readyCount: summary.readyCount, total: summary.total,
+      plannedCount: this.planningSummary(match).plannedCount,
+      allPlanned: this.planningSummary(match).allPlanned,
       readyTimeoutMs: RULES.readyTimeoutMs,
       remainingMs: Math.max(0, Math.round(match.readyDeadlineAt - Date.now())),
     };
@@ -1308,7 +1432,7 @@ export class Manager {
     return out;
   }
 
-  private recordRound(match: ActiveMatch, reason: EndReason, emit: boolean): void {
+  private recordRound(match: ActiveMatch, reason: EndReason, emit: boolean, nextPreview?: Record<string, unknown> | null): void {
     const entries: RankingEntry[] = match.sim.ranking(reason);
     const n = match.players.length;
     const durationMs = Math.max(0, Math.round(match.sim.tick * TICK_MS));
@@ -1337,6 +1461,7 @@ export class Manager {
       winnerSeat: ranking[0]?.seat ?? null,
       winnerName: ranking[0]?.name ?? null,
       scores: this.buildScores(match),
+      ...(nextPreview ? { nextRound: nextPreview } : {}),
     };
     match.roundResults.push({ ...payload });
     if (!emit) return;
@@ -1363,19 +1488,44 @@ export class Manager {
 
   private finishRound(match: ActiveMatch, reason: EndReason): void {
     if (this.activeMatch !== match || match.ended) return;
-    match.plans.clear();
     if (match.round >= match.totalRounds) {
+      match.plans.clear();
+      match.lingers.clear();
       this.recordRound(match, reason, false);
       this.finishMatchFinal(match, reason);
       return;
     }
-    this.recordRound(match, reason, true);
-    match.phase = "intermission";
-    match.intermissionEndsAt = Date.now() + this.intermissionMs;
+    // 局间：立即生成下一局地图/出生点，作为 round_end.nextRound 预览下发，允许 AI 在局间预交下一局计划
+    const nextRound = match.round + 1;
+    const seed = randomBytes(4).readUInt32BE(0);
+    let nextSim: Simulation | null = null;
+    try { nextSim = new Simulation({ seed, players: match.players, roundMs: this.roundMs }); }
+    catch { try { nextSim = new Simulation({ seed: seed ^ 0x9e3779b9, players: match.players, roundMs: this.roundMs }); } catch { /* fallback later */ } }
+    if (nextSim) {
+      for (const fseat of match.forfeitedSeats) nextSim.forfeitSeat(fseat, "forfeit");
+      match.nextSim = nextSim;
+      match.nextSeed = seed;
+    }
+    const nextPreview = nextSim ? {
+      round: nextRound,
+      seed,
+      walls: nextSim.walls,
+      wallGrid: this.buildWallGridFromSim(nextSim),
+      spawns: match.players.map((p) => ({ seat: p.seat, name: p.name, model: p.model, ...nextSim!.spawnOf(p.seat) })),
+      maxPlanMs: RULES.plan.totalMaxMs,
+    } : null;
     match.plans.clear();
+    match.lingers.clear();
+    this.recordRound(match, reason, true, nextPreview);
+    match.phase = "intermission";
+    const now = Date.now();
+    match.intermissionMinEndsAt = now + Math.min(1800, this.intermissionMs);
+    match.intermissionDeadline = now + Math.max(RULES.readyTimeoutMs, this.intermissionMs);
+    match.intermissionEndsAt = match.intermissionDeadline;
     console.log(JSON.stringify({
       evt: "intermission_start", matchId: match.matchId,
-      nextRound: match.round + 1, totalRounds: match.totalRounds, intermissionMs: this.intermissionMs,
+      nextRound, totalRounds: match.totalRounds, nextSeed: match.nextSeed,
+      intermissionMinMs: Math.min(1800, this.intermissionMs), deadlineMs: RULES.readyTimeoutMs,
     }));
     this.broadcastLobby();
   }
@@ -1484,9 +1634,7 @@ export class Manager {
       this.cancelMatch(match, "not_enough_players");
       return;
     }
-    const summary = this.readySummary(match);
-    if (summary.total >= 2 && summary.readyCount >= summary.total) this.beginCountdown(match);
-    else this.broadcastReady(match);
+    this.maybeBeginCountdown(match);
   }
 
   private cancelMatch(match: ActiveMatch, reason: "not_enough_players" | "all_forfeited" | "ready_timeout"): void {

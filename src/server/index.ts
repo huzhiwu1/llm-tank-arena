@@ -253,7 +253,7 @@ function registerMcpTools(server: McpServer, agentKey: string): void {
               turret: z.number().optional().describe("0..360 absolute target angle (optional if track given)"),
               track: z.number().int().optional().describe("optional seat to track at 30Hz during this reaction step"),
               lead: z.boolean().optional().describe("with track: intercept lead (default true)"),
-              fire: z.union([z.boolean(), z.literal("los")]).describe("true/false or 'los' (needs track)"),
+              fire: z.union([z.boolean(), z.literal("los")]).optional().describe("true/false (default false) or 'los' (needs track)"),
               evade: z.boolean().optional().describe("if true: sidestep incoming bullets (model-authored reactive rule)"),
             }),
           )
@@ -268,7 +268,7 @@ function registerMcpTools(server: McpServer, agentKey: string): void {
               turret: z.number().optional().describe("0..360 absolute target angle (optional if track given)"),
               track: z.number().int().optional().describe("optional seat to continuously track at 30Hz during this step (server computes turret bearing; lead default true)"),
               lead: z.boolean().optional().describe("with track: compute 180px/s intercept lead (default true)"),
-              fire: z.union([z.boolean(), z.literal("los")]).describe("true/false, or 'los' = fire only while tracked target is visible and <=720px (requires track)"),
+              fire: z.union([z.boolean(), z.literal("los")]).optional().describe("true/false (default false), or 'los' = fire only while tracked target is visible and <=720px (requires track)"),
               evade: z.boolean().optional().describe("if true: server checks incoming bullets within 1.2s at 30Hz and temporarily overrides throttle/turn to sidestep perpendicular; model chooses when to enable"),
             }),
           )
