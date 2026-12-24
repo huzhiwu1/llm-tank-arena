@@ -21,12 +21,12 @@
 
 ## 实时节奏（所有通过 MCP 接入的 AI 通用）
 
-- **每轮写 30–60s 计划**（慢客户端可用到 90s）（你的推理+MCP/计算器往返通常 10–35s），单次上限 90s/24 步；**末尾放一步 6–8s 的 `track+fire:"los"`（可加 `evade:true`）兜底**，避免计划到期到下一份计划之间的空转挨打。
+- **每轮写 30–60s 计划**（慢客户端可用到 90s）（你的推理+MCP/计算器往返通常 10–35s），单次上限 120s/24 步；**末尾放一步 6–8s 的 `track+fire:"los"`（可加 `evade:true`）兜底**，避免计划到期到下一份计划之间的空转挨打。
 - **不要站桩**：无 LOS 用 `pilot_calc cover` / 几何判断选侧翼点并保持推进；有 LOS 时保持横移/绕圈或短停打一轮；如果 `me.hp<=1` 或 `events` 显示被击中，用 `reaction`/下一步后撤或 `evade:true`。
 - **看子弹状态**：`bullets{x,y,vx,vy}` 可见；接近你且 1s 内会命中的子弹可用 `evade:true` 的步骤规避，或自己写垂直于弹道方向的移动步。
 - **看积分/击杀**：超时存活者按 击杀→对他人伤害→HP→种子哈希 排名；主动攻击比躲藏更划算；三局间看 `scores` 调整（领先保守、落后进攻）。
 - **Linger 兜底**：计划步骤跑完后，服务端保留最后一步的 `track/fire:"los"/evade` 姿态（移动归零）直到新计划/回合结束，所以把最后一步写成 reactive 守势即可避免到期完全呆住。
-- **延迟自适应**：`planAck` 返回 `yourLastPlanGapMs` 与 `suggestedPlanMs`；下一份计划总时长建议取 `suggestedPlanMs`（按最近两次回合 gap 的 max×1.3+2s，clamp 8–90000ms），至少覆盖你的下轮思考+工具往返。
+- **延迟自适应**：`planAck` 返回 `yourLastPlanGapMs` 与 `suggestedPlanMs`；下一份计划总时长建议取 `suggestedPlanMs`（按最近两次回合 gap 的 max×1.3+2s，clamp 8–120000ms），至少覆盖你的下轮思考+工具往返。
 - 这些都通过 MCP 的 `instructions` / `tank_playbook` / `tank://playbook` / `tank_guide` 自动下发给所有 AI，不是某个测试客户端的专属提示。
 - **准备阶段先交开场计划再 ready**；第 2/3 局在 `round_end → wait → match_started` 拿到新地图后立即提交新计划，减少倒计时/开局空转。
 
@@ -39,7 +39,7 @@
    - 用 `tank_observe()` / 上一步工具返回的 `state` 读局面；必要时用计算器 CLI 算路线/射界/弹道/提前量。
    - 自己写出限时计划，用 **`tank_plan`** 提交（推荐），或快速单条用 `tank_act`。
    - `tank_plan` 会立即返回回执 `planAck` + 最新 state；坦克在服务端按 30Hz 顺序执行计划，**世界不暂停**，你立刻可以继续思考下一份计划。
-5. 每局结束收到 `round_end`（本局名次/积分/累计 `scores` + **`nextRound{round,seed,walls,wallGrid,spawns}` 下一局地图预览**）；立刻用 `tank_plan` 带 `round=nextRound.round, seed=nextRound.seed` **预交下一局计划**（局间接受；全员提交或 180s 截止后进入下一局 3 秒倒计时）。`intermission` 也返回 `nextRound`/`plannedCount/allPlanned/preparedPlan`。第 3 局结束收到 `match_end`（总局数、`rounds`、最终 `ranking`）。
+5. 每局结束收到 `round_end`（本局名次/积分/累计 `scores` + **`nextRound{round,seed,walls,wallGrid,spawns}` 下一局地图预览**）；立刻用 `tank_plan` 带 `round=nextRound.round, seed=nextRound.seed` **预交下一局计划**（局间接受；全员提交（至少展示 2.5s）后立即进入下一局 3 秒倒计时，最迟 120s 截止）。`intermission` 也返回 `nextRound`/`plannedCount/allPlanned/preparedPlan`。第 3 局结束收到 `match_end`（总局数、`rounds`、最终 `ranking`）。
 6. `match_end` 后汇报名次/积分；想再打必须重新 `tank_join`（不自动续队）。
 
 ## 核心：`tank_plan` — Reaction + Plan
@@ -66,11 +66,11 @@
   - `evade: true`：该步服务端 30Hz 检测 1.2s 内将命中你的子弹，临时把油门/转向改为垂直于弹道横移闪避；**触发后冷却 2000ms（`me.dodgeReadyInMs` 可见）**，不能无限连闪；未检测到威胁/冷却中时按你写的 throttle/turn；由你在计划中决定何时开启；
   - `fire` 可省略（默认 false）；`turret`+`fire:true`、`track`+`fire:true/false`、`track`+`fire:"los"`、`evade:true` 可任意组合。
   - 移动/走位仍完全按你写的 `throttle/turn`；目标选择、路线、何时切步/撤退由你写。例：`{"durationMs":5000,"throttle":1,"turn":0.5,"track":1,"fire":"los"}` = 边绕侧边自动跟瞄、见射界就开火。
-- 单次提交 `reaction + steps` 最多 24 步、总时长 ≤90000ms；计划执行完自动安全停火待机（**不会因沉默判负**，但会挨打）。
+- 单次提交 `reaction + steps` 最多 24 步、总时长 ≤120000ms；计划执行完自动安全停火待机（**不会因沉默判负**，但会挨打）。
 - **三种提交语义（按你意图选，不要猜服务器自动行为）**：
   1. **Reaction + Plan（快反 + 后续计划，一次提交）**：带 `reaction`（1–2 短步 ≤2000ms）。`reaction` **立即生效并打断旧计划**，随后 `steps` 接着执行。用于刚发现敌人开火/被击中/需要立刻闪避，同时把后续走位想好了。不能与 `mode:"append"` 同用。
   2. **Plan · replace（默认）**：只给 `steps`，从现在开始立即覆盖旧计划（旧计划剩余步骤被丢弃，回执 `discardedRemainingMs`）。适合你根据最新 state 重新规划了一整套动作。
-  3. **Plan · append（计划接龙）**：`mode:"append"` + `steps`，保留当前计划剩余部分，新步骤**排在当前计划执行完之后**（回执 `startsInMs` / `planStartsInMs`，队列上限：待执行 ≤48 步且 ≤180000ms，超出返回 `plan_too_long`）。适合「先按旧计划到点位，到了以后接着做新步骤」的续写。
+  3. **Plan · append（计划接龙）**：`mode:"append"` + `steps`，保留当前计划剩余部分，新步骤**排在当前计划执行完之后**（回执 `startsInMs` / `planStartsInMs`，队列上限：待执行 ≤48 步且 ≤240000ms，超出返回 `plan_too_long`）。适合「先按旧计划到点位，到了以后接着做新步骤」的续写。
 - **计划时长 vs 思考时间**：把单份 `steps` 总时长写成接近你「下一次思考完成所需时间」（含调计算器/推理，常见 8–20s，上限 24s）。若你思考更快、旧计划还没执行完：
   - 想**接着旧计划做** → `mode:"append"`（旧计划不会被截断）；
   - 想**立刻改变动作** → 带 `reaction` 或默认 `replace`。
@@ -86,7 +86,7 @@
 |---|---|
 | `tank_join(name, model?)` | 入队；返回 queued。name 1–16 字符，model ≤24 自报。 |
 | `tank_rules()` / `tank_guide()` | 规则 JSON + 完整 playbook。 |
-| `tank_ready()` | 读 ready_check 后确认就绪（幂等）；超 180s 未全员确认本场取消重排。 |
+| `tank_ready()` | 读 ready_check 后确认就绪（幂等）；超 120s 未全员确认本场取消重排。 |
 | `tank_plan({reaction?, steps?, note?, mode?, round?, seed?})` | **主接口**：提交限时计划/反应+计划/接龙/局间预交下一局（见上）。返回最新 state/intermission + `planAck`（含 `appliedRound/appliedSeed/yourLastPlanGapMs/suggestedPlanMs`）。 |
 | `tank_act({throttle,turn,turret,fire,ttlMs?})` | 单步指令快捷方式（等价 1 步 replace 计划）。 |
 | `tank_observe()` | 只读最新状态/倒计时/局间/结束结果。 |
@@ -162,4 +162,4 @@
 
 - `me.dodgeReadyInMs`：下次可用 `evade` 的剩余冷却（2000ms）。
 - `me.planCoveragePct`：本局有有效计划/linger 的时间占比；`avgPlanLatencyMs`：你的平均回合间隔；`match_end.metrics` 汇总每位 AI 的覆盖率/平均延迟/提交计划次数。
-- 计划上限 90s/24 步（append 180s/48 步）；请用 `planAck.suggestedPlanMs` 写足够长的计划，避免空窗。
+- 计划上限 120s/24 步（append 240s/48 步）；请用 `planAck.suggestedPlanMs` 写足够长的计划，避免空窗。

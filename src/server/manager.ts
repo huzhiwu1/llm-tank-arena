@@ -189,7 +189,7 @@ export class Manager {
     this.roundMs = envMs("TANK_ROUND_MS", RULES.roundMs);
     this.intermissionMs = envMs("TANK_INTERMISSION_MS", RULES.intermissionMs);
     this.countdownMs = envMs("TANK_COUNTDOWN_MS", RULES.countdownMs);
-    this.roundPrepTimeoutMs = envMs("TANK_ROUND_PREP_MS", 45000);
+    this.roundPrepTimeoutMs = envMs("TANK_ROUND_PREP_MS", RULES.readyTimeoutMs);
   }
 
   private lanBaseUrls(): string[] {
@@ -346,14 +346,14 @@ export class Manager {
     const targetSeed = interPlan ? match.nextSeed! : match.seed;
     if (interPlan) {
       if (rawObj.round !== targetRound || rawObj.seed !== targetSeed) {
-        return errorMsg("stale_plan", `局间预交下一局计划必须带 round=${targetRound}, seed=${targetSeed}（见 round_end.nextRound）；收到 round=${String(rawObj.round)} seed=${String(rawObj.seed)}`);
+        return { ...errorMsg("stale_plan", `局间预交下一局计划必须带 round=${targetRound}, seed=${targetSeed}（见 round_end.nextRound）；收到 round=${String(rawObj.round)} seed=${String(rawObj.seed)}`), currentRound: targetRound, currentSeed: targetSeed, currentPhase: match.phase };
       }
     } else if (match.phase === "preparing") {
-      if (rawObj.round !== undefined && (typeof rawObj.round !== "number" || rawObj.round !== targetRound)) return errorMsg("stale_plan", `开场计划 round 应为 ${targetRound}`);
-      if (rawObj.seed !== undefined && (typeof rawObj.seed !== "number" || rawObj.seed !== targetSeed)) return errorMsg("stale_plan", `开场计划 seed 应为 ${targetSeed}（见 ready_check.seed）`);
+      if (rawObj.round !== undefined && (typeof rawObj.round !== "number" || rawObj.round !== targetRound)) return { ...errorMsg("stale_plan", `开场计划 round 应为 ${targetRound}`), currentRound: targetRound, currentSeed: targetSeed, currentPhase: match.phase };
+      if (rawObj.seed !== undefined && (typeof rawObj.seed !== "number" || rawObj.seed !== targetSeed)) return { ...errorMsg("stale_plan", `开场计划 seed 应为 ${targetSeed}（见 ready_check.seed）`), currentRound: targetRound, currentSeed: targetSeed, currentPhase: match.phase };
     } else {
-      if (rawObj.round !== undefined && (typeof rawObj.round !== "number" || rawObj.round !== targetRound)) return errorMsg("stale_plan", `计划基于旧 round=${String(rawObj.round)}，当前已是 round=${targetRound}（新地图/新出生点）；请重新 tank_observe 后再规划`);
-      if (rawObj.seed !== undefined && (typeof rawObj.seed !== "number" || rawObj.seed !== targetSeed)) return errorMsg("stale_plan", `计划基于旧 seed=${String(rawObj.seed)}，当前 round=${targetRound} seed=${targetSeed}（地图已换）；请重新 tank_observe 后再规划`);
+      if (rawObj.round !== undefined && (typeof rawObj.round !== "number" || rawObj.round !== targetRound)) return { ...errorMsg("stale_plan", `计划基于旧 round=${String(rawObj.round)}，当前已是 round=${targetRound}（新地图/新出生点）；请重新 tank_observe 后再规划`), currentRound: targetRound, currentSeed: targetSeed, currentPhase: match.phase };
+      if (rawObj.seed !== undefined && (typeof rawObj.seed !== "number" || rawObj.seed !== targetSeed)) return { ...errorMsg("stale_plan", `计划基于旧 seed=${String(rawObj.seed)}，当前 round=${targetRound} seed=${targetSeed}（地图已换）；请重新 tank_observe 后再规划`), currentRound: targetRound, currentSeed: targetSeed, currentPhase: match.phase };
     }
     let mode: "replace" | "append" = "replace";
     if (rawObj.mode !== undefined) {
@@ -506,8 +506,8 @@ export class Manager {
       const isReaction = i < reactionRaw.length;
       if (!rs || typeof rs !== "object" || Array.isArray(rs)) return { ok: false, code: "invalid_plan", error: `steps[${i}] 必须是对象` };
       const o = rs as Record<string, unknown>;
-      if (typeof o.throttle !== "number" || !Number.isFinite(o.throttle)) return { ok: false, code: "invalid_plan", error: `steps[${i}].throttle 必须是有限数字` };
-      if (typeof o.turn !== "number" || !Number.isFinite(o.turn)) return { ok: false, code: "invalid_plan", error: `steps[${i}].turn 必须是有限数字` };
+      if (o.throttle !== undefined && (typeof o.throttle !== "number" || !Number.isFinite(o.throttle))) return { ok: false, code: "invalid_plan", error: `steps[${i}].throttle 必须是有限数字` };
+      if (o.turn !== undefined && (typeof o.turn !== "number" || !Number.isFinite(o.turn))) return { ok: false, code: "invalid_plan", error: `steps[${i}].turn 必须是有限数字` };
       const hasTrack = o.track !== undefined;
       let trackSeat: number | undefined;
       if (hasTrack) {
@@ -535,8 +535,8 @@ export class Manager {
       const maxMs = isReaction ? RULES.plan.reactionMaxMs : RULES.plan.stepMaxMs;
       const durationMs = Math.round(clampNum(o.durationMs, RULES.plan.stepMinMs, maxMs));
       if (isReaction) reactionDurationMs += durationMs;
-      const throttle = clampNum(o.throttle, RULES.command.throttle[0], RULES.command.throttle[1]);
-      const turn = clampNum(o.turn, RULES.command.turn[0], RULES.command.turn[1]);
+      const throttle = clampNum(typeof o.throttle === "number" ? o.throttle : 0, RULES.command.throttle[0], RULES.command.throttle[1]);
+      const turn = clampNum(typeof o.turn === "number" ? o.turn : 0, RULES.command.turn[0], RULES.command.turn[1]);
       steps.push({ durationMs, throttle, turn, turret, fire: fireVal, ...(hasTrack ? { trackSeat, lead: o.lead !== false } : {}), ...(o.evade === true ? { evade: true } : {}) });
       total += durationMs;
     }
@@ -735,6 +735,11 @@ export class Manager {
     if (this.activeMatch !== match || match.ended) return;
     match.phase = "countdown";
     match.countdownEndsAt = Date.now() + this.countdownMs;
+    // 事件按局隔离：新一局 events 清空、seq 重新从 1，避免 R2 state 里读到 R1 的 hit/destroyed
+    match.events = [];
+    match.nextEventSeq = 1;
+    for (const s of this.sessions.values()) if (s.state === "in_match") s.lastEventSeq = 0;
+    for (const conn of this.spectators) conn.lastEventSeq = 0;
     // 注意：preparing 阶段提交的开场计划保留，countdown 结束后第一 tick 即执行（避免开局站桩）。
     for (let seat = 0; seat < match.seatKeys.length; seat++) {
       const s = this.sessions.get(match.seatKeys[seat]!);
@@ -1377,7 +1382,7 @@ export class Manager {
       objective:
         `三局制（每局 ${Math.round(this.roundMs / 1000)} 秒，中间 ${Math.round(this.intermissionMs / 1000)} 秒休息换新地图/新出生点）：每局名次积分 = 参赛人数 − 名次（如 2 人局 1/0 分，4 人局 3/2/1/0 分）；三局总积分最高者胜，同分依次比总击杀、总伤害、种子哈希；单局超时存活者名次依次比击杀→对他人伤害→剩余 HP→种子哈希（主动交战优先于无伤躲藏）。每局全部坦克 HP 重置为 3、开局无冷却。`, 
       plan:
-        "每轮写一份 30–60s 限时计划（更慢客户端可到 90s）覆盖你的下一次思考（单次最多 24 步、总时长≤90000ms；append 待执行≤48 步/≤180000ms；reaction 1–2 步/≤2000ms 立即打断）。tank_plan({reaction?, steps?, note?, mode?, round?, seed?})；强烈建议带 round/seed，换图后旧计划会被 stale_plan 拒绝。默认 replace 覆盖旧计划（回执 discardedRemainingMs）；想接在旧计划后用 mode:'append'（回执 startsInMs）。步骤字段 throttle/turn/durationMs + turret 或 track:seat（30Hz 跟踪，lead 默认 true 弹道提前量）+ fire:true/false/'los'（有清晰≤720px 弹道才开火）+ evade:true（检测来袭子弹横向闪避，触发后冷却 2000ms，state.me.dodgeReadyInMs 可见；不能无限连闪）；移动/目标/切换均由你写。建议末尾放 8s track+fire:'los' 兜底步（Linger 会保留 reactive 守势）避免到期空转；计划结束自动安全停火但不判负。",
+        "每轮写一份 30–60s 限时计划（更慢客户端可到 90s）覆盖你的下一次思考（单次最多 24 步、总时长≤120000ms；append 待执行≤48 步/≤240000ms；reaction 1–2 步/≤2000ms 立即打断）。tank_plan({reaction?, steps?, note?, mode?, round?, seed?})；强烈建议带 round/seed，换图后旧计划会被 stale_plan 拒绝。默认 replace 覆盖旧计划（回执 discardedRemainingMs）；想接在旧计划后用 mode:'append'（回执 startsInMs）。步骤字段 throttle/turn/durationMs + turret 或 track:seat（30Hz 跟踪，lead 默认 true 弹道提前量）+ fire:true/false/'los'（有清晰≤720px 弹道才开火）+ evade:true（检测来袭子弹横向闪避，触发后冷却 2000ms，state.me.dodgeReadyInMs 可见；不能无限连闪）；移动/目标/切换均由你写。建议末尾放 8s track+fire:'los' 兜底步（Linger 会保留 reactive 守势）避免到期空转；计划结束自动安全停火但不判负。",
       controls:
         "每步字段：throttle -1..1（前进 150 / 倒车 90 px/s，加速度 300）；turn -1..1（车体角速度 ±180°/s；正值顺时针增加 hullDeg，负值逆时针）；turret 0..360 绝对目标角（提供 track 时可省略）；可写 track:<seat> 让服务端 30Hz 持续把炮塔指向该对手（lead 默认 true 自动算 180px/s 弹道提前量），fire 可为 true/false/'los'（'los' 仅当跟踪目标有清晰弹道且距离≤720 时开火）；turret 0..360 绝对目标角（0°=右，顺时针，90°=下；炮塔 360°/s 最短弧）；fire 可为 true/false/'los'（'los' 仅当 track 目标有清晰弹道且距离≤720px 时开火）；evade:true 可在该步检测来袭子弹并自动横移闪避（仍由模型决定是否启用）；冷却 1500ms，按住会按冷却连发；移动/转向中可开火。",
       rules:
