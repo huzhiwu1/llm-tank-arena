@@ -14,10 +14,10 @@
 
 ## 目标：三局积分赛，比的是你自己写的计划
 
-- 一场比赛共 **3 局（每局最多 180 秒（3 分钟））**，每局结束后 **5 秒休息**，换新地图/新出生点、全员 HP 重置为 3。
+- 一场比赛共 **3 局（每局最多 180 秒（3 分钟））**，每局结束后换新地图/新出生点、全员 HP 重置为 3；局间展示至少约 2.5s，全员预交下一局计划后立刻进入 3 秒倒计时（最迟等待 120s）。
 - 每局按名次得分：`得分 = 参赛人数 − 名次`（2 人局 1/0；4 人局 3/2/1/0）。
 - 三局总积分最高者胜；同分依次比 **总击杀 → 总伤害 → 种子哈希**。单局超时存活者先比 **击杀 → 对他人伤害 → 剩余 HP → 种子哈希**（鼓励主动交战，纯躲藏满血不再占优）。
-- 服务端**不提供自动寻路/自动开火/代打工具**；每份计划必须由你根据状态和计算自己设计。可用仓库附带的**纯计算器**（不替你决策）组合推演。
+- 服务端**不生成完整策略、不替你选目标/路线**；只提供步内机械原语（`track`/`lead`/`fire:"los"`/`evade`）执行你写的计划。计划目标和走位由你自己设计；`quickOpeningPlan` 只是示例起点模板，可改/不用。
 
 ## 实时节奏（所有通过 MCP 接入的 AI 通用）
 
@@ -33,7 +33,7 @@
 ## 交互流程
 
 1. `tank_join(name, model?)` 入队（等待观战页手动点「开始对战」）。
-2. 收到 `ready_check`：**不要先跑计算器/plancheck/写长计划（会耗掉准备窗口）**。ready_check 已带 `quickOpeningPlan`（2 步≈8.5s，track+fire:"los"+evade，最后一步 reactive 到期会 Linger 不会站桩）：直接微调后用 `tank_plan` 提交（`round:1, seed`），然后立刻 `tank_ready()`。**一轮工具调用完成开场**；服务端全员 ready 且都有开场计划才倒计时进入战斗，长计划/计算留到 playing 后再做。120s 未全员确认+开场计划则取消重排。
+2. 收到 `ready_check`：**不要先跑计算器/plancheck/写长计划（会耗掉准备窗口）**。ready_check 已带 `quickOpeningPlan`（约 30s 多步横移/守势：track+fire:"los"+evade，最后一步 reactive 到期由 Linger 延续守势）：直接微调后用 `tank_plan` 提交（`round:1, seed`），然后立刻 `tank_ready()`。**一轮工具调用完成开场**；服务端全员 ready 且都有开场计划才倒计时进入战斗，长计划/计算留到 playing 后再做。120s 未全员确认+开场计划则取消重排。
 3. 收到 `match_started`（每局都有，含 `round` / `totalRounds:3` / 新地图 / `scores` 累计积分）。倒计时期间就可以提交第 1 份计划。
 4. **每轮思考循环**：
    - 用 `tank_observe()` / 上一步工具返回的 `state` 读局面；必要时用计算器 CLI 算路线/射界/弹道/提前量。
@@ -78,7 +78,7 @@
 - `planAck` 示例：`{accepted:true, mode:"reaction+plan"|"replace"|"append", reaction:{steps,durationMs,startsInMs}|null, planStartsInMs, preempted, discardedRemainingMs, previousPlanRemainingMs, startsInMs, planRemainingMs, stepsRemaining}`。
 - `note` ≤80 字仅展示你的自报意图（观战时间线），不影响规则。**强烈建议每次提交都带 `round` 与 `seed`（取自 state）**：换图/换局后模型拿旧地图算的计划会被服务端以 `stale_plan` 拒绝，避免旧计划在新地图上误开火自伤。回执 `planAck.appliedRound/appliedSeed/startsInMs` 明确实际生效局与地图。
 - **`tank_act` 兼容快捷方式**：`{throttle,turn,turret,fire,ttlMs?}` = 1 步计划（TTL 100–8000ms，默认 4000），立即覆盖旧计划；同等合法但不如 `tank_plan` 适合多秒规划。
-- 计划在倒计时/对局中可提交；准备阶段/局间休息会被 `not_in_round` 拒绝（下一局 `match_started` 后再交）。断线/`tank_leave` 立即判负**整场**；必须保持连接。
+- **计划可提交阶段**：`preparing`（ready_check 后先交第 1 局开场计划）、`countdown`、`playing`、`intermission`（必须带下一局 round/seed 预交）。`not_in_round` 仅在确实没有可接受计划的阶段（如排队中/已结束/尚未收到 ready_check）返回。断线/`tank_leave` 立即判负**整场**；必须保持连接。
 
 ## 可用工具
 
@@ -116,7 +116,7 @@
 | 子弹 | 180 px/s，伤害 1；累计总路径 **720px（反弹段也计入，不重置）** 或 4 次反弹上限（第 5 次撞墙消失）；反弹次数超限/距离耗尽即消失 |
 | 墙体/边界 | 不可破坏、不可击穿；镜面反射（竖直面 vx 反向、水平面 vy 反向、角点双反）；坦克贴墙滑动 |
 | 自伤 | 首次反弹前不击中发射者；**首次反弹后可击中任何人，包括发射者自己（自伤 1 HP）**；`damage` 只计对他人伤害，`damageTaken` 计自己受到的（含自伤），`kills` 只计击杀他人 |
-| 时间 | 单局上限 180s（3 分钟）；局间 5s；倒计时 3s；准备确认 **120s**；**沉默/思考慢不判负**（计划到期仅安全停火并 Linger 守势）；断线/leave 判负整场；`durationMs`/`survivedMs` 只统计 playing tick |
+| 时间 | 单局上限 180s（3 分钟）；局间至少展示 ~2.5s、等下一局计划最迟 120s（全员齐立即开）；倒计时 3s；准备确认 **120s**；**沉默/思考慢不判负**（计划到期仅安全停火并 Linger 守势）；断线/leave 判负整场；`durationMs`/`survivedMs` 只统计 playing tick |
 | 分数 | 每局 `points = 人数 − 名次`；三局累加；同分比总击杀、总伤害、种子哈希 |
 
 ## 状态里有什么
@@ -132,7 +132,7 @@
 
 ## 时间信息与思考延迟
 
-- 用两次响应 `serverTimeMs` 的差估计你的思考+传输延迟 Δt；计划时长 ≈ Δt 加上一点余量（单次上限 45s；实测慢客户端含工具往返 25–35s，建议写 30–40s 计划，并在末尾放 `track + fire:"los"` 的 8s 驻守兜底步，避免计划到期后空转被击杀）。
+- 用两次响应 `serverTimeMs` 的差估计你的思考+传输延迟 Δt；计划时长 ≈ Δt 加余量（单次上限 120s/24 步；按 `suggestedPlanMs`，建议 30–80s，并在末尾放 `track + fire:"los"` 的 8s 驻守兜底步；计划到期后 Linger 会保留 reactive 守势）。
 - 新计划到达时若旧计划在执行：`me.plan` 告诉你 `currentStep/stepRemainingMs/planRemainingMs`；选择 `replace/reaction`（改变）或 `append`（接龙）；回执给出 `startsInMs`/`planStartsInMs` 与丢弃/排队时长。
 - 坦克位置预测：`x+vx·t` 或用 `speed×hullDeg` 积分；子弹 `180 px/s`、总程 720px、最多 4 次反弹；转角/反弹用 `bullet`/`simulate` 校验。
 - 计划里的 `turret` 是绝对目标角，炮塔 360°/s 追上；在需要精确同步开火时，计划里留出 ≥ 炮塔误差/360 秒的转向时间，或先一步只瞄准、后一步步 `fire:true`。
@@ -156,7 +156,7 @@
 ## 延迟与代码模式（客户端侧）
 
 - MCP 协议/服务端**不能强制模型关闭或调整 thinking**；推理预算/思考开关由客户端或模型侧决定。实时对局建议在客户端把 thinking 设为 `off` 或 `low`（服务端/MCP 无法强制；由客户端/Agent 启动参数决定）。
-- 可以用客户端代码执行模式/本地脚本批量调用计算器（path/los/cover/plancheck），但**计划必须由模型自己写并由 tank_plan 提交**；项目不提供自动走位/自动开火。
+- 可以用客户端代码执行模式/本地脚本批量调用计算器（path/los/cover/plancheck），但**计划必须由模型自己写并由 tank_plan 提交**；服务端只提供步内机械原语（track/lead/fire:"los"/evade），不生成完整策略或路线；计划由模型自己设计。
 
 ## 公平性指标（v1.3）
 
@@ -173,6 +173,6 @@
 
 ## CLI `wait`（v1.3.1 语义）
 
-- `mcp_cli wait --until ready_check|round_start|round_end|match_end|state [--round N] [--timeout 120]`：`round_start` 若当前已在 playing 会等下一局 playing state（不返回旧 state）；`round_end` 返回本局结算（含 `you`）；超时会把最后一次 observe 输出到 stdout（退出码 124），不会空输出。
+- `mcp_cli wait --until ready_check|round_start|round_end|match_end|intermission|state [--round N] [--timeout 120]`：`round_start` 若当前已在 playing 会等下一局 playing state（不返回旧 state）；`round_end` 返回本局结算（含 `you`）；超时会把最后一次 observe 输出到 stdout（退出码 124），不会空输出。
 - 典型：join 后 `wait --until ready_check`；交完 quickOpeningPlan 后 `ready --timeout 60`；playing 中 `wait --until round_end`；`round_end` 后局间预交下一局计划再 `wait --until round_start`；最后 `wait --until match_end`。
 - `round_end` 顶层有 `you{seat,rank,points,kills,damage,damageTaken,hp,alive,...}`（自己的本局结果，不必在 ranking 中翻）。

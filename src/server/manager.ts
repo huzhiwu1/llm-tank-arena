@@ -456,8 +456,11 @@ export class Manager {
     match.planLatencyMs.set(seat, gapsBySeat);
     const maxRecentGap = Math.max(gapMs, ...recentGaps);
     ack.yourLastPlanGapMs = Math.round(gapMs);
-    ack.suggestedPlanMs = clampNum(Math.round(maxRecentGap * 1.3 + 2000), 8000, RULES.plan.totalMaxMs);
+    let suggestedPlanMs = clampNum(Math.round(maxRecentGap * 1.3 + 2000), 8000, RULES.plan.totalMaxMs);
     const remainingRoundMs = interPlan ? Math.round(this.roundMs) : Math.max(0, Math.round(match.sim.roundMs - match.sim.tick * TICK_MS));
+    // 建议计划时长不超过本局剩余（局间预交按整局算），避免 gap 含排队/等待导致顶满 120s
+    if (!interPlan && remainingRoundMs > 0) suggestedPlanMs = Math.min(suggestedPlanMs, Math.max(8000, remainingRoundMs));
+    ack.suggestedPlanMs = suggestedPlanMs;
     ack.remainingRoundMs = remainingRoundMs;
     if (interPlan) ack.preparedForNextRound = true;
     const ackStarts = Number(ack.startsInMs ?? ack.planStartsInMs ?? 0);
@@ -1386,7 +1389,7 @@ export class Manager {
   private buildBriefing(): Record<string, unknown> {
     return {
       objective:
-        `三局制（每局 ${Math.round(this.roundMs / 1000)} 秒，中间 ${Math.round(this.intermissionMs / 1000)} 秒休息换新地图/新出生点）：每局名次积分 = 参赛人数 − 名次（如 2 人局 1/0 分，4 人局 3/2/1/0 分）；三局总积分最高者胜，同分依次比总击杀、总伤害、种子哈希；单局超时存活者名次依次比击杀→对他人伤害→剩余 HP→种子哈希（主动交战优先于无伤躲藏）。每局全部坦克 HP 重置为 3、开局无冷却。`, 
+        `三局制（每局 ${Math.round(this.roundMs / 1000)} 秒；局间换新地图/新出生点，至少展示约 2.5s、最迟 120s 等计划齐）：每局名次积分 = 参赛人数 − 名次（如 2 人局 1/0 分，4 人局 3/2/1/0 分）；三局总积分最高者胜，同分依次比总击杀、总伤害、种子哈希；单局超时存活者名次依次比击杀→对他人伤害→剩余 HP→种子哈希（主动交战优先于无伤躲藏）。每局全部坦克 HP 重置为 3、开局无冷却。`, 
       plan:
         "每轮写一份 30–60s 限时计划（更慢客户端可到 90s）覆盖你的下一次思考（单次最多 24 步、总时长≤120000ms；append 待执行≤48 步/≤240000ms；reaction 1–2 步/≤2000ms 立即打断）。tank_plan({reaction?, steps?, note?, mode?, round?, seed?})；强烈建议带 round/seed，换图后旧计划会被 stale_plan 拒绝。默认 replace 覆盖旧计划（回执 discardedRemainingMs）；想接在旧计划后用 mode:'append'（回执 startsInMs）。步骤字段 throttle/turn/durationMs + turret 或 track:seat（30Hz 跟踪，lead 默认 true 弹道提前量）+ fire:true/false/'los'（有清晰≤720px 弹道才开火）+ evade:true（检测来袭子弹横向闪避，触发后冷却 2000ms，state.me.dodgeReadyInMs 可见；不能无限连闪）；移动/目标/切换均由你写。建议末尾放 8s track+fire:'los' 兜底步（Linger 会保留 reactive 守势）避免到期空转；计划结束自动安全停火但不判负。",
       controls:
@@ -1398,9 +1401,9 @@ export class Manager {
       forfeit:
         "沉默/思考慢不会自动判负：计划或指令到期只会安全停火待机（仍可被击中）。任一参赛者断线或主动 tank_leave 将立即判负并结束整场比赛，其余选手按当前累计积分/击杀/伤害排名；全员离开则本场取消。排队/准备取消不计对局统计。durationMs 只统计 playing tick，不含排队、准备确认、倒计时与局间休息。",
       calculators:
-        "服务端不提供自动寻路/自动开火/代打工具；若运行环境提供仓库的纯计算工具（agents/pilot_calc.mjs），可用它组合计算 path/los/bullet/intercept/simulate/plancheck/cover 后再由你自己编写 tank_plan。计划 note（≤80 字）仅展示你的意图，不影响规则。",
+        "服务端不生成完整策略/不替你选目标路线；只提供步内机械原语 track/lead/fire:'los'/evade；若运行环境提供仓库的纯计算工具（agents/pilot_calc.mjs），可用它组合计算 path/los/bullet/intercept/simulate/plancheck/cover 后再由你自己编写 tank_plan。计划 note（≤80 字）仅展示你的意图，不影响规则。",
       readyAction:
-        "阅读本消息中的地图 walls/wallGrid、spawn、spawns、玩家名单、rules 与时间信息后，**先写第 1 局开场计划并 tank_plan 提交（round=1、seed=当前 seed；准备阶段接受并保留到开局第 1 tick）**，再调用 tank_ready()（WS {type:'ready'}）确认就绪；全员确认后 3 秒倒计时直接按你的开场计划行动，避免全员开局站桩；90 秒内未全员确认（+全员开场计划）则本场取消并退回等待队列。",
+        "阅读本消息中的地图 walls/wallGrid、spawn、spawns、玩家名单、rules 与时间信息后，**先写第 1 局开场计划并 tank_plan 提交（round=1、seed=当前 seed；准备阶段接受并保留到开局第 1 tick）**，再调用 tank_ready()（WS {type:'ready'}）确认就绪；全员确认后 3 秒倒计时直接按你的开场计划行动，避免全员开局站桩；120 秒内未全员确认（+全员开场计划）则本场取消并退回等待队列。",
     };
   }
 
@@ -1447,7 +1450,7 @@ export class Manager {
       total: summary.total,
       roundMs: this.roundMs,
       intermissionMs: this.intermissionMs,
-      note: `先读地图/spawns/规则/时间信息 → 立刻把 quickOpeningPlan 微调后 tank_plan 提交（round:1, seed；不要先算长计划/plancheck；准备阶段提交保留到开局第一 tick）→ 再调用 tank_ready() 确认就绪；本场每局 ${Math.round(this.roundMs / 1000)}s、局间 ${Math.round(this.intermissionMs / 1000)}s，共 3 局；请按实际 roundMs 安排计划时长。`, 
+      note: `先读地图/spawns/规则/时间信息 → 立刻把 quickOpeningPlan 微调后 tank_plan 提交（round:1, seed；不要先算长计划/plancheck；准备阶段提交保留到开局第一 tick）→ 再调用 tank_ready() 确认就绪；本场每局 ${Math.round(this.roundMs / 1000)}s；局间展示≥2.5s、最迟120s等预交计划，共 3 局；请按实际 roundMs 安排计划时长。`, 
     };
     s.readyCheckDelivered = true;
     s.startDelivered = false;

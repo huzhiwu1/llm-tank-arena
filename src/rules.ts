@@ -12,7 +12,7 @@ export const RULES = {
   readyTimeoutMs: 120000,
   roundMs: 180000,
   maxRounds: 3,
-  intermissionMs: 5000,
+  intermissionMs: 2500,
   maxPlayers: 12,
   minPlayers: 2,
   tank: {

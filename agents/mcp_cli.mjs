@@ -13,10 +13,10 @@
 //   observe                           调用 tank_observe
 //   ready [--timeout 60]              调用 tank_ready 确认就绪，并自动阻塞到 playing 的第一个 state（或 match_end）
 //   plan --file <plan.json>            提交限时计划（tank_plan）：{reaction?:[...], steps?:[...], note?, mode?:"replace"|"append", round?, seed?}
-//                                     每步 {durationMs(100..8000),throttle,turn,turret|track,lead?,fire:boolean|"los",evade?}；reaction ≤2步/≤2000ms 立即打断；
-//                                     单次 ≤16 步/总时长≤45000ms；默认 replace 覆盖；append 接在后面（待执行 ≤32步/≤90000ms）；计划必须由 LLM 自己设计
+//                                     每步 {durationMs(100..8000), throttle/turn 可选默认0, turret|track, lead?, fire 可选默认false, evade?}；reaction ≤2步/≤2000ms；
+//                                     单次 ≤24 步/总时长≤120000ms；默认 replace；append 接后（待执行 ≤48步/≤240000ms）；evade 触发后 2s 冷却
 //                                     建议每份计划 25–42s（覆盖思考延迟），末尾放 track+fire:"los" 的 8s 兜底，按 events 加 evade/撤退步
-//   wait [--until any|ready_check|round_start|round_end|match_end|state] [--round N] [--timeout 120] [--interval 300]
+//   wait [--until any|ready_check|round_start|round_end|match_end|intermission|state] [--round N] [--timeout 120] [--interval 300]
 //                                     阻塞等待事件：round_start 若当前已在 playing 会等下一局；超时输出最后一次 observe（退出码124）
 //   act --throttle <n> --turn <n> --turret <deg> --fire <true|false> [--ttl 1500]
 //                                     调用 tank_act；打印返回的状态 JSON
@@ -335,7 +335,7 @@ async function main() {
       // 超时时会把最后一次 observe 输出到 stdout（不会空输出）。
       const until = String(args.until || "any").toLowerCase();
       const untilRound = args.round !== undefined ? Number(args.round) : null;
-      if (!["any", "ready_check", "round_start", "round_end", "match_end", "state"].includes(until)) {
+      if (!["any", "ready_check", "round_start", "round_end", "match_end", "intermission", "state"].includes(until)) {
         throw new Error(`invalid --until ${until}; use ready_check|round_start|round_end|match_end|state|any`);
       }
       const timeoutMs = num(args.timeout, 120) * 1000;
@@ -356,7 +356,7 @@ async function main() {
         if (msg && (msg.type === "error" || msg.type === "match_canceled")) { console.log(JSON.stringify(msg)); return; }
         let hit = false;
         if (until === "any") {
-          hit = ["ready_check", "state", "round_end", "match_end"].includes(msg.type);
+          hit = ["ready_check", "state", "round_end", "match_end", "intermission"].includes(msg.type);
         } else if (until === "ready_check") {
           hit = msg.type === "ready_check";
         } else if (until === "round_start") {
@@ -365,6 +365,8 @@ async function main() {
           hit = msg.type === "round_end";
         } else if (until === "match_end") {
           hit = msg.type === "match_end";
+        } else if (until === "intermission") {
+          hit = msg.type === "intermission";
         } else if (until === "state") {
           hit = msg.type === "state" && msg.phase === "playing";
         }
