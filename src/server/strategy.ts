@@ -48,6 +48,7 @@ export function parseCondition(raw: string): Cond | null {
   if (s === "hit_received" || s === "hitReceived") return { raw: s, kind: "hit_received" };
   if (s === "bullet_threat" || s === "bulletThreat") return { raw: s, kind: "bullet_threat" };
   if (s === "always") return { raw: s, kind: "always" };
+  if (s === "cooldown_ready") return { raw: s, kind: "cooldown_ready" };
   let m = /^los:(\d+)$/.exec(s);
   if (m) return { raw: s, kind: "los", seat: Number(m[1]) };
   m = /^(!los|no_los|noLos):(\d+)$/.exec(s);
@@ -58,6 +59,8 @@ export function parseCondition(raw: string): Cond | null {
   if (m) return { raw: s, kind: "range_gt", seat: Number(m[2]), value: Number(m[3]) };
   m = /^target_dead:(\d+)$/.exec(s);
   if (m) return { raw: s, kind: "target_dead", seat: Number(m[1]) };
+  m = /^(enemy_hp_lte|enemyHpLte):(\d+):(\d+)$/.exec(s);
+  if (m) return { raw: s, kind: "enemy_hp_lte", seat: Number(m[2]), value: Number(m[3]) };
   m = /^hp_lte:(\d+)$/.exec(s);
   if (m) return { raw: s, kind: "hp_lte", value: Number(m[1]) };
   return null;
@@ -74,6 +77,11 @@ export function evalCondition(cond: Cond, ctx: StrategyCtx): boolean {
     case "always": return true;
     case "hit_received": return ctx.hitReceivedSinceStep;
     case "bullet_threat": return ctx.threat;
+    case "cooldown_ready": return (me.cooldownMs ?? 0) <= 0;
+    case "enemy_hp_lte": {
+      const t = targetOf(ctx, cond.seat);
+      return !!t && t.alive && !t.forfeited && t.hp <= (cond.value ?? 1);
+    }
     case "hp_lte": return me.hp <= (cond.value ?? 1);
     case "target_dead": {
       const t = targetOf(ctx, cond.seat);

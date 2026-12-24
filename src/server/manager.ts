@@ -125,6 +125,7 @@ interface ActiveMatch {
   planLatencyMs: Map<number, number[]>;
   hitTickBySeat: Map<number, number>;
   audit: Map<number, Record<string, number>>;
+  lastShotsFired: number[];
   roundStartedAt: number;
   startedAt: number;
   lastTickAt: number;
@@ -696,7 +697,8 @@ export class Manager {
         timer: setTimeout(() => {
           if (!this.waiters.includes(w)) return;
           const res = this.observe(key);
-          this.resolveWaiter(w, { ...res, waitTimeout: true });
+          const terminal = res.type === "round_end" || res.type === "match_end" || res.type === "match_canceled";
+          this.resolveWaiter(w, terminal ? res : { ...res, waitTimeout: true });
         }, timeoutMs),
       };
       this.waiters.push(w);
@@ -849,7 +851,7 @@ export class Manager {
       round: 1, totalRounds: RULES.maxRounds, phase: "preparing",
       readySeats: new Set(), readyDeadlineAt: Date.now() + RULES.readyTimeoutMs,
       countdownEndsAt: 0, intermissionEndsAt: 0, intermissionMinEndsAt: 0, intermissionDeadline: 0, lastIntermissionBroadcastAt: 0,
-      lingers: new Map(), evadeReadyAt: new Map(), coverageTicks: new Map(), activeCoverageTicks: new Map(), lingerCoverageTicks: new Map(), playingTicks: 0, planLatencyMs: new Map(), hitTickBySeat: new Map(), audit: new Map(players.map((p) => [p.seat, { hitsDealt: 0, hitsTaken: 0, selfHits: 0, shotsFired: 0, ruleFires: 0, untilTriggered: 0, stepsExecuted: 0, losBlockedMs: 0, planExpired: 0 }])), roundStartedAt: Date.now(),
+      lingers: new Map(), evadeReadyAt: new Map(), coverageTicks: new Map(), activeCoverageTicks: new Map(), lingerCoverageTicks: new Map(), playingTicks: 0, planLatencyMs: new Map(), hitTickBySeat: new Map(), audit: new Map(players.map((p) => [p.seat, { hitsDealt: 0, hitsTaken: 0, selfHits: 0, shotsFired: 0, ruleFires: 0, untilTriggered: 0, stepsExecuted: 0, losBlockedMs: 0, planExpired: 0 }])), lastShotsFired: new Array(players.length).fill(0), roundStartedAt: Date.now(),
       startedAt: Date.now(), lastTickAt: Date.now(),
       events: [], nextEventSeq: 1, ended: false, plans: new Map(), totals,
       forfeitedSeats: new Set(), roundResults: [], playingDurationMs: 0,
@@ -926,6 +928,7 @@ export class Manager {
     match.sim = sim;
     match.nextSim = undefined;
     match.nextSeed = undefined;
+    match.lastShotsFired = new Array(match.players.length).fill(0);
     match.lingers.clear();
     match.evadeReadyAt = new Map();
     // 局间预交的计划直接在新局 tick0 生效
@@ -983,6 +986,12 @@ export class Manager {
       if (hasLinger) match.lingerCoverageTicks.set(seat, (match.lingerCoverageTicks.get(seat) ?? 0) + 1);
     }
     const result = match.sim.step();
+    const shotsNow = match.sim.getShotsBySeat();
+    for (const p of match.players) {
+      const delta = (shotsNow[p.seat] ?? 0) - (match.lastShotsFired[p.seat] ?? 0);
+      if (delta > 0) this.auditAdd(match, p.seat, "shotsFired", delta);
+    }
+    match.lastShotsFired = shotsNow;
     match.lastTickAt = Date.now();
     this.addEvents(match, result.events);
     this.decrementPlans(match);
@@ -1163,12 +1172,14 @@ export class Manager {
     return true;
   }
 
-  private computeAim(step: PlanStep, me: TankState, snap: SimSnapshot, walls: Wall[]): { bearing: number; visible: boolean } {
+  private computeAim(step: PlanStep, me: TankState, snap: SimSnapshot, walls: Wall[]): { bearing: number; visible: boolean; hasTarget: boolean } {
     let bearing = me.command?.turretTargetDeg ?? me.turretDeg;
     let visible = false;
+    let hasTarget = false;
     if (step.trackSeat !== undefined) {
       const target = snap.tanks.find((t) => t.seat === step.trackSeat);
       if (target && target.alive && !target.forfeited) {
+        hasTarget = true;
         let ax = target.x, ay = target.y;
         if (step.lead !== false) {
           const sp = target.speed ?? 0;
@@ -1190,7 +1201,7 @@ export class Manager {
     } else {
       bearing = step.turret;
     }
-    return { bearing, visible };
+    return { bearing, visible, hasTarget };
   }
 
   private applyPlanCommand(match: ActiveMatch, seat: number, plan: PlanState, step: PlanStep, snap: SimSnapshot, ticks: number, overlay: boolean): void {
@@ -1220,7 +1231,7 @@ export class Manager {
     let fire: boolean | "los" = step.fire;
     if (fire === "los") {
       fire = aim.visible;
-      if (!aim.visible && !overlay) this.auditAdd(match, seat, "losBlockedMs", Math.round(TICK_MS));
+      if (!aim.visible && aim.hasTarget && !overlay) this.auditAdd(match, seat, "losBlockedMs", Math.round(TICK_MS));
     }
     const fireBool = fire === true;
     this.applyStepCommand(match, seat, { ...step, throttle, turn, turret: Math.round(aim.bearing * 10) / 10, fire: fireBool }, ticks);
@@ -1263,6 +1274,7 @@ export class Manager {
         plan.overlayTicks += ticks;
         plan.ruleFires += 1;
         this.auditAdd(match, seat, "ruleFires");
+        this.auditAdd(match, seat, `ruleFires_${trig}`);
         if (trig === "onHit") plan.lastHitHandledTick = hitTick;
         this.applyPlanCommand(match, seat, plan, rule.step, snap, ticks, true);
         return true;
@@ -1293,7 +1305,7 @@ export class Manager {
         const condTrue = evalCondition(step.until.cond, ctx);
         const elapsedMs = (match.sim.tick - plan.stepStartTick) * TICK_MS;
         if (condTrue || elapsedMs >= step.until.timeoutMs) {
-          if (condTrue) { plan.untilTriggered += 1; this.auditAdd(match, seat, "untilTriggered"); }
+          if (condTrue) { plan.untilTriggered += 1; this.auditAdd(match, seat, "untilTriggered"); this.auditAdd(match, seat, `untilTriggered_${step.until.cond}`); }
           else { plan.gateTimeouts += 1; }
           this.auditAdd(match, seat, "stepsExecuted");
           if (!this.advanceStrategyStep(match, seat, plan, snap)) return;
@@ -1383,6 +1395,29 @@ export class Manager {
     }
     let rem = plan.ticksRemaining;
     for (let i = plan.index + 1; i < plan.steps.length; i++) rem += stepTicks(plan.steps[i]!);
+    const step = plan.steps[plan.index];
+    let actionState: Record<string, unknown> | null = null;
+    if (step && (step.action || step.until || plan.overlay)) {
+      const snap = match.sim.snapshot();
+      const me = snap.tanks.find((t) => t.seat === seat);
+      const as: Record<string, unknown> = {};
+      if (plan.overlay) as.overlayTrigger = plan.overlay.rule.trigger;
+      if (step.action && me) {
+        as.type = step.action.type;
+        if (step.action.type === "goto" && step.action.x !== undefined && step.action.y !== undefined) as.distancePx = Math.round(Math.hypot(step.action.x - me.x, step.action.y - me.y));
+        if (step.action.type === "orbit") {
+          const t = snap.tanks.find((x) => x.seat === step.action!.seat);
+          if (t) as.radiusNowPx = Math.round(Math.hypot(me.x - t.x, me.y - t.y));
+          as.targetAlive = !!t && t.alive && !t.forfeited;
+        }
+      }
+      if (step.until) {
+        as.untilCond = step.until.cond;
+        as.untilRemainingMs = Math.max(0, step.until.timeoutMs - Math.round((match.sim.tick - plan.stepStartTick) * TICK_MS));
+      }
+      if (step.action) as.stuckTicks = plan.stuckTicks;
+      actionState = as;
+    }
     return {
       currentStep: plan.index + 1,
       totalSteps: plan.steps.length,
@@ -1390,6 +1425,10 @@ export class Manager {
       stepRemainingMs: Math.max(0, Math.round(plan.ticksRemaining * TICK_MS)),
       planRemainingMs: Math.max(0, Math.round(rem * TICK_MS)),
       note: plan.note,
+      ...(actionState ? { actionState } : {}),
+      ruleFires: plan.ruleFires,
+      untilTriggered: plan.untilTriggered,
+      stuckTicks: plan.stuckTicks,
     };
   }
 

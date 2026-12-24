@@ -193,10 +193,10 @@
   - 仍可同时带 `track:<seat> / lead / fire:true|false|"los" / evade:true`。
 - **步内 `until`（提前结束本步，进入下一步；单条件+超时）**：
   `"until":{"cond":"<token>","timeoutMs":10000}`，token 支持：
-  `los:<seat>`、`no_los:<seat>`、`range_lt:<seat>:<px>`、`range_gt:<seat>:<px>`、`hit_received`、`target_dead:<seat>`、`bullet_threat`、`hp_lte:<n>`。
+  `los:<seat>`、`no_los:<seat>`、`range_lt:<seat>:<px>`、`range_gt:<seat>:<px>`、`hit_received`、`target_dead:<seat>`、`bullet_threat`、`hp_lte:<n>`、`enemy_hp_lte:<seat>:<n>`、`cooldown_ready`。
 - **顶层 `rules`（声明式反应，≤4 条，不嵌套）**：`[{trigger:"onBullet"|"onHit"|"onNoLOS"|"onNoLOS:<seat>", action?/throttle?/turn?/track?/fire?/evade?, durationMs:1000, cooldownMs:1500, maxTriggers:3}]`
   - 优先级 `onBullet > onHit > onNoLOS`；每次触发覆盖 `durationMs`（100..2000，plan 覆盖总预算≤6000ms），覆盖期间暂停原步计时、结束后续跑原步；冷却≥1000ms。
   - 例：`"rules":[{"trigger":"onHit","action":{"type":"goto","x":120,"y":120},"fire":"los","track":<敌seat>,"durationMs":1200,"cooldownMs":1500,"maxTriggers":2}]`；`mode:"append"` 不接受新 rules，用 replace。
 - **事件长轮询 `tank_wait` / `mcp_cli wait_events`**：`tank_wait({until:["hit_received","hit_dealt","round_end","match_end"], timeoutMs<=45000})`（CLI：`$CLI wait_events --until hit_received,round_end --timeout 45`）——事件真发生就返回最新 state+events，超时返回 state 并带 `waitTimeout:true`；不必盲轮询。
-- **审计**：`state.me.audit` / `round_end.audit` / `match_end.metrics[].audit` 包含 `hitsDealt/hitsTaken/selfHits/ruleFires/untilTriggered/stepsExecuted/stepsExecuted?/losBlockedMs/planExpired`（服务端统计，不是模型自报）；`hit` 事件 `selfHit:true` 表示自伤。
+- **审计**：`state.me.audit` / `round_end.audit` / `match_end.metrics[].audit` 包含：`shotsFired`（真实开火数）、`hitsDealt/hitsTaken/selfHits`、`ruleFires` 及 `ruleFires_onBullet/onHit/onNoLOS`、`untilTriggered` 及 `untilTriggered_<cond>`、`stepsExecuted`、`losBlockedMs`（`fire:"los"` 活跃且有存活跟踪目标但被墙/射程挡住累计毫秒）、`planExpired`（服务端统计，不是模型自报）；`hit` 事件 `selfHit:true` 表示自伤。`state.me.plan` 新增 `actionState{type,distancePx?,radiusNowPx?,untilCond,untilRemainingMs,stuckTicks?}` 及 `ruleFires/untilTriggered/stuckTicks` 便于复盘；`tank_wait` 拿到 round_end/match_end 时不带 `waitTimeout`。
 - 推荐写法：一份 40–80s 计划 = 2–4 个 `goto/orbit` 动作步 + `track+fire:"los"` + 末步 `evade`，每步带 `until`（如 `range_lt:敌:400` 或 `no_los:敌` 或 `hit_received`），顶层 `rules` 放 `onHit` 后撤/反击、`onBullet` 闪避、`onNoLOS` 换位。目标/路线仍由你写，服务端不替你选敌或自动寻路策略。

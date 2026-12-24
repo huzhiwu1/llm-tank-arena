@@ -312,6 +312,7 @@ export class Simulation {
   spawnBySeat: Map<number, SpawnInfo>;
   tankBySeat: Map<number, Tank>;
   nextBulletId: number;
+  shotsBySeat: number[] = [];
   endState: SimEndState;
 
   constructor(opts: SimOptions) {
@@ -814,6 +815,7 @@ export class Simulation {
           bounced: false,
         };
         this.bullets.push(bullet);
+        this.shotsBySeat[tank.seat] = (this.shotsBySeat[tank.seat] ?? 0) + 1;
         tank.cooldownTicks = COOLDOWN_TICKS;
       }
     }
@@ -1199,6 +1201,10 @@ export class Simulation {
     }
 
     return ordered.map((tk, i) => this.rankingEntry(tk, i + 1));
+  }
+
+  getShotsBySeat(): number[] {
+    return this.tanks.map((t) => this.shotsBySeat[t.seat] ?? 0);
   }
 
   snapshot(opts?: { includeWalls?: boolean }): SimSnapshot {
