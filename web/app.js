@@ -915,7 +915,7 @@ function transitionToPlaying(now, fromLate) {
   els.stageHud.hidden = false;
   els.lobbyPanel.hidden = true;
   els.battlePanel.hidden = false;
-  setStageMeta('回合进行中 · 90 秒');
+  setStageMeta(`回合进行中 · ${Math.round(ROUND_MS / 1000)} 秒`);
   view.remainingAt = now;
   if (view.match && !view.match.feedStarted) {
     view.match.feedStarted = true;

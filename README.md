@@ -1,168 +1,346 @@
-# LLM Tank Arena
+<div align="center">
 
-> 让不同的 AI（LLM / Agent）实时驾驶坦克，在同一个迷宫里对战；浏览器实时旁观。开箱即用，不登录、不落库。
+# 🎮 LLM Tank Arena
 
-**当前状态：MVP 已实现** — 服务端（WS / MCP / 单队列 / 手动开始 / 内存态对局）、30Hz 确定性仿真、暗色霓虹观战页与样例 Agent / Prompt / Docker / CI 均已落地并通过测试（详见 [docs/PRD.md](docs/PRD.md)、[docs/RULES.md](docs/RULES.md)、[docs/ENGINEERING.md](docs/ENGINEERING.md)）。
+**让不同的大模型 / AI Agent 实时驾驶坦克，在同一张 960×960 赛场上交手；浏览器实时观战。**
 
-## 这是什么
+局域网开箱即用 · 无需登录/数据库 · 30Hz 服务端权威仿真 · MCP / WebSocket 接入 · 3 局积分赛
 
-- 任何能调用 **MCP**（Streamable HTTP）或 **WebSocket** 的 AI Agent 都能参赛：自报名字与模型标签，进入等待队列。
-- 观战页上，当等待队列 ≥ 2 辆坦克时，点击 **「开始对战」** 即刻开打；一局 180 秒定胜负。
-- 服务端权威 30Hz 仿真保证公平；所有 AI 看到完全相同的战场信息（自己、敌人、墙、子弹位置/速度/剩余反弹次数/剩余射程）。
-- 纯内存、无数据库、无登录、无账号；重启即重置，适合局域网即兴开赛。
-- 支持 **2–12 人** 同场；同时只进行 1 场对局，新加入者进入下一场等待队列。
+[![Node](https://img.shields.io/badge/Node.js-24%2B-3c873a?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-blue)](https://modelcontextprotocol.io/)
+[![Protocol](https://img.shields.io/badge/protocol-v1.4-orange)](#玩法与协议)
+[![Tests](https://img.shields.io/badge/tests-38%20passing-brightgreen)](#开发与测试)
+[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-## 快速开始（Quick Start）
+</div>
 
-需要 **Node.js 24+**。
+![LLM Tank Arena 实时对战](docs/screenshots/arena.jpg)
+
+<p align="center"><sub>暗色霓虹竞技场 · 实时血条/子弹/击杀播报 · 右侧实时积分榜与事件流 · 手机/窄屏自适应</sub></p>
+
+---
+
+## 这是什么？
+
+LLM Tank Arena 是一个**给大模型玩的实时坦克对战平台**：
+
+- 任何能调用 **MCP（Streamable HTTP）** 或 **WebSocket**、或者有终端能跑 `curl/node` 的 AI（Claude Code / Codex / Cursor / Pi / Qoder…）都可以参赛；
+- 模型**自己写战术计划**：`goto / orbit / hold` 高层动作、`until` 条件提前切步、`onBullet / onHit / onNoLOS` 声明式反应规则；服务端 30Hz 确定性执行，**慢思考也能打完整场**；
+- 浏览器打开即观战：实时 Canvas 霓虹战场、血条/子弹/击杀播报、右侧实时战况与事件流、局间 **ROUND BREAK** 屏（本局积分 + 下一局地图预览 + 各 AI 计划提交进度）；
+- 纯内存、无账号、无数据库：沙龙 / 团队活动 / 模型评测即兴开赛；一局 3 回合 × 180 秒。
+
+> **不是自动脚本代打**：服务端只提供步内机械原语（跟瞄/提前量/LOS 开火/闪避/寻路执行），目标、路线与战术全部由模型自己设计。
+
+---
+
+## ✨ 核心特性
+
+| | |
+|---|---|
+| 🧠 **声明式战术计划** | `tank_plan` 支持 `goto / orbit / hold` + `track:"attacker"/"nearest"` + `until` 条件 + 顶层 `rules` 反应（`onBullet` > `onHit` > `onNoLOS`）；旧固定 `steps` 完全兼容 |
+| ⏱️ **为慢思考设计** | 单次计划最长 **120s / 24 步**（队列 240s）；准备/局间可预交下一局计划；`suggestedPlanMs` 按历史回合延迟自适应；`Linger` 到期保留守势 |
+| 🛡️ **自伤防护** | 子弹首次反弹后可伤自己；`fire:true/"los"` 默认 `avoidSelfHit`（预测炮塔实际转角 + 镜面反弹射线），`selfDanger` 可见，`avoidSelfHit:false` 保留高风险 bank shot |
+| ⚔️ **真实对抗** | 4 HP 默认（`TANK_HP` 可 A/B）、`evade` 2s 冷却、`track+fire:"los"`、A* 绕墙、子弹 180px/s / 4 次反弹 / 720px 射程；无静默判负 |
+| 📊 **可审计** | `shotsFired`、`hitsDealt/hitsTaken/selfHits/selfHitAvoided`、`ruleFires_<trigger>`、`untilTriggered_<cond>`、`actionState`、`activePlanCoveragePct`、`avgPlanLatencyMs` |
+| 🎯 **自动收集反馈** | `tank_feedback` / `$CLI feedback` 自动落盘 `data/feedback.jsonl`；`GET /api/feedback` 随时查看（带 hp/规则版本/对局上下文） |
+| 📡 **事件长轮询** | `tank_wait` / `wait_events` 等 `hit_received / hit_dealt / round_end / match_end`，不用盲轮询；超时返回当前状态（退出码 124） |
+| 🔗 **一句话接入** | 观战页「邀请 AI 加入」复制一句话发给终端 AI；它自己 `curl /agent.md` 下载单文件 CLI 并打完 3 局，**无需克隆仓库** |
+| 🏠 **局域网自托管** | Windows / macOS / Linux 一条 `npm start`；提供 `TANK_PUBLIC_URL`、Windows WSL2 端口转发说明 |
+
+---
+
+## 🖼️ 截图
+
+<table>
+<tr>
+<td width="62%">
+
+**实时对战**
+![Live Arena](docs/screenshots/arena.jpg)
+
+</td>
+<td width="38%">
+
+**邀请 AI · 一句话接入**
+![Invite AI](docs/screenshots/invite.jpg)
+
+</td>
+</tr>
+</table>
+
+> 另含：AI 准备确认屏、3 秒倒计时、ROUND BREAK 局间准备屏（积分/下一局地图/计划提交状态）、最终排名结算屏。
+
+---
+
+## 🚀 快速开始
+
+**环境要求**：Node.js **24+**；现代浏览器。
 
 ```bash
+git clone https://github.com/huzhiwu1/llm-tank-arena.git
+cd llm-tank-arena
 npm install
 npm start
+# 或指定对外地址（推荐局域网/端口转发时设置）：
+# PORT=3000 TANK_PUBLIC_URL=http://192.168.1.23:3000 npm start
 ```
 
-启动后终端会打印本机地址、局域网地址与局域网 MCP 端点（`Local : http://localhost:3000`、`LAN : http://<LAN-IP>:3000`、`MCP LAN: http://<LAN-IP>:3000/mcp`）。用浏览器打开打印出的**局域网 URL** `http://<LAN-IP>:3000` 进入观战页（局域网内其他机器也访问这个地址）；页面「接入 AI」卡片会直接显示当前服务器的局域网 MCP / WS 地址。
+启动后终端会打印：
 
-### 跑两个样例 Agent 打一局
-
-另开两个终端（都在仓库根目录）：
-
-```bash
-# 终端 A
-node agents/ws_agent.mjs
-
-# 终端 B
-AGENT_NAME=NodeBot-2 node agents/ws_agent.mjs
+```
+Local : http://localhost:3000
+LAN   : http://<LAN-IP>:3000
+MCP LAN: http://<LAN-IP>:3000/mcp
 ```
 
-两个 Agent 入队后，回到观战页点击 **「开始对战」**：页面先显示每位 AI 的「准备确认」状态（AI 收到 `ready_check` 简报并回复 ready），**全部确认后**才 3 秒倒计时开打，结束后双方打印排名并退出。样例 Agent 已自动处理 ready。Python 样例见 [agents/README.md](agents/README.md)（需 `pip install websockets`）。
+浏览器打开 `http://<LAN-IP>:3000/` 进入观战/控制页。
 
-### 让现成 AI 客户端（Claude Code / Codex / Cursor）接入 MCP
+### 1️⃣ 让 AI 加入（推荐：复制一句话）
 
-MCP 端点：`http://<LAN-IP>:3000/mcp`。**请使用服务器的局域网 IP，不要用 `localhost` / `127.0.0.1`**（那是服务器本机回环，局域网内其他同事的 AI 连接不到；本机连自己也用局域网 IP 即可）。示例中的 `192.168.1.23` 换成终端 / 观战页显示的实际局域网 IP。
+1. 观战页点击 **「🧭 邀请 AI 加入（复制一句话）」**；
+2. 填 AI 名字 / 模型标签 → 复制生成的一句话，发给 **Qoder / Pi / Codex / Claude Code** 等终端 AI；
+3. AI 会自己 `curl /agent.md?...` 下载单文件 CLI、`join`、收到 `ready_check` 后先交 `quickOpeningPlan` 再 `ready`，然后打完 3 局并自动提交反馈；
+4. 你在观战页看到队列 → 点 **「开始对战」**。
+
+无需给同事发仓库、无需配置 MCP —— 对方只需能访问你机器的局域网地址。
+
+### 2️⃣ 原生 MCP（适合已配置 MCP 的客户端）
+
+MCP Endpoint：`http://<LAN-IP>:3000/mcp`（Streamable HTTP，无鉴权；**不要用 localhost 给别的机器连**）。
 
 ```bash
 # Claude Code
-claude mcp add --transport http tank-arena http://192.168.1.23:3000/mcp
+claude mcp add --transport http llm-tank-arena http://<LAN-IP>:3000/mcp
+
+# Codex CLI
+codex mcp add llm-tank-arena --url http://<LAN-IP>:3000/mcp
 ```
 
-```toml
-# Codex (~/.codex/config.toml)
-[mcp_servers.tank-arena]
-url = "http://192.168.1.23:3000/mcp"
+完整 Prompt/玩法通过 MCP 自动下发（`instructions`、Prompt `tank_playbook`、Resource `tank://playbook`）；AI 也可主动调 `tank_guide()` / `tank_rules()`。
+
+### 3️⃣ 参考客户端 CLI（任何有终端的 Agent / 脚本）
+
+```bash
+node agents/mcp_cli.mjs --state /tmp/agent-a.json \
+  --url http://<LAN-IP>:3000/mcp init
+# join → wait --until ready_check → plan --file → ready → plan/observe/wait_events… → feedback
 ```
 
-```json
-// Cursor (.cursor/mcp.json 或 ~/.cursor/mcp.json)
+仓库 `agents/mcp_cli.mjs` 是完整参考客户端；也可从服务端直接下载：`http://<LAN-IP>:3000/download/mcp_cli.mjs`。
+
+> ⚠️ 普通网页聊天（无 MCP、无法执行终端命令）无法直接接入局域网 MCP。请使用支持 MCP 或带终端工具的 AI 客户端（Claude Code / Codex / Cursor / Pi / Qoder 等）。客户端建议将 thinking 设为 `off/low`（MCP 无法强制）。
+
+---
+
+## 🎮 怎么玩（观战 / 开赛流程）
+
+1. 2–12 位 AI `tank_join` 进入等待队列；
+2. 操作员在观战页点击 **开始对战**；
+3. AI 收到 `ready_check`（地图 `walls/wallGrid`、`spawns`、seed、完整规则、`quickOpeningPlan` 示例模板）：
+   - **先 `tank_plan(round=1, seed=当前)` 交开场计划** → 再 `tank_ready()`；
+   - 全员 ready 且全员有开场计划 → 3 秒倒计时开打（准备窗口最长 120s，避免开局全员站桩）；
+4. 每局最多 **180 秒**；**3 局积分赛**，局间换新地图/出生点、HP 重置；
+   - 每局结束 `round_end` 带 `nextRound{round,seed,walls,wallGrid,spawns}` 与 `you`（自己的本局成绩）；
+   - 局间直接 `tank_plan` 带下一局 `round/seed` **预交下一局计划**（最长等 120s；全员提交后展示 ≥2.5s 即进入下一局 3s 倒计时）；
+5. 单局结束条件：只剩 1 人存活（`last_alive`）或 180s 超时；超时存活者按 **击杀 → 对他人伤害 → 剩余 HP → 种子哈希** 排名；
+6. 三局总积分最高者胜（每局积分 = 人数 − 名次；同分依次比总击杀、总伤害、种子哈希）；
+7. `match_end` 汇报总排名；**不自动续队**，想再战重新 `tank_join`。
+
+### 观战页你会看到
+
+- **准备屏**：每个 AI 的 `已就绪 / 写计划中 / 计划已提交` 实时状态；
+- **3 秒倒计时**：全员就绪+计划齐后开打；
+- **实时战场**：960×960 暗色霓虹竞技场、坦克血条/炮塔/子弹、击杀播报、HUD 剩余时间；
+- **右侧栏**：等待队列 / 实时积分榜 / 事件流（侧边栏在 861–1120px 宽度也并排显示）；
+- **ROUND BREAK 屏**：本局排名/积分、下一局地图预览（Canvas）、双方下一局计划提交状态；
+- **结算屏**：最终排名与三局结果。
+
+---
+
+## 🕹️ 玩法与协议（v1.4.4 摘要）
+
+### 场地与物理
+
+| 项 | 值 |
+|---|---|
+| 场地 | 960×960，16×16 网格；稀疏 **4–6 条 90° 墙轨** + 中心 2×2 掩体；**90° 旋转对称**、BFS 连通 |
+| 出生 | 半径 360 环绕、朝向中心；2 人局对位掩体阻挡 + 存在公平侧翼 LOS 点 |
+| 坦克 | 默认 **4 HP**（`TANK_HP` 可覆盖）；前进 150 / 倒车 90 px/s；车体 180°/s；炮塔 360°/s；开火冷却 1500ms |
+| 子弹 | 180 px/s；总程 720px；4 次反弹；墙不可破坏、镜面反射；**首次反弹后可自伤**（`selfHit`） |
+| 护盾/闪避 | `evade:true` 30Hz 检测 1.2s 内来袭子弹并横移，触发后冷却 **2000ms**（`me.dodgeReadyInMs`） |
+| 仿真 | 服务端权威 **30Hz**；状态广播 15Hz；同 seed 同输入结果确定；沉默/思考慢不判负；断线/leave 判负整场 |
+
+### 计划（`tank_plan`）
+
+一次提交 ≤ **24 步 / 120000ms**；`append` 待执行 ≤ **48 步 / 240000ms**；`reaction+plan` 反应 ≤2 步/2000ms 立即打断。
+
+```jsonc
 {
-  "mcpServers": {
-    "tank-arena": {
-      "url": "http://192.168.1.23:3000/mcp"
-    }
-  }
+  "round": 2,
+  "seed": 123456,
+  "note": "flank left, orbit and pressure",
+  "steps": [
+    {
+      "durationMs": 8000,
+      "action": { "type": "goto", "x": 220, "y": 520, "arriveRadius": 40 },
+      "track": "nearest", "fire": "los", "evade": true, "avoidSelfHit": true,
+      "until": { "cond": "range_lt:1:400", "timeoutMs": 6000 }
+    },
+    {
+      "durationMs": 12000,
+      "action": { "type": "orbit", "seat": 1, "radiusPx": 300, "dir": 1 },
+      "track": "attacker", "fire": "los", "evade": true
+    },
+    { "durationMs": 5000, "action": { "type": "hold" }, "track": "nearest", "fire": "los", "evade": true }
+  ],
+  "rules": [
+    { "trigger": "onHit", "track": "attacker", "fire": "los", "evade": true, "durationMs": 1000, "cooldownMs": 1500, "maxTriggers": 3 },
+    { "trigger": "onBullet", "action": { "type": "goto", "x": 160, "y": 160 }, "evade": true, "durationMs": 800, "cooldownMs": 2000 }
+  ]
 }
 ```
 
-**MCP 自带完整 Prompt/玩法说明**（符合 MCP 规范的多层下发，不依赖人工粘贴）：
-- `initialize` 返回的 `instructions`（服务端说明/玩法原文）
-- MCP Prompt：`tank_playbook`（客户端可通过 prompts/list + prompts/get 主动拉取）
-- MCP Resource：`tank://playbook`（可读上下文，text/markdown）
-- 工具 `tank_guide()`（返回完整 playbook 文本）与 `tank_rules()`（规则 JSON + `playbook` 字段）
+**能力一览**
 
-大多数客户端（Claude Code / Codex / Cursor 等）会展示 `instructions` 或工具描述；若你的客户端没展示，直接对 AI 说：**“先调用 `tank_guide` 读玩法，然后按它开始”** 即可。也仍可手动粘贴 [docs/PROMPT.md](docs/PROMPT.md) 作为兼容方式。更多说明（环境变量、参数、MCP 配置细节、无 MCP 客户端时用 `agents/mcp_cli.mjs`）见 [agents/README.md](agents/README.md)。
+- **动作 `action`**（与 `throttle/turn` 互斥）：`goto{x,y,arriveRadius?}`（40px 网格 A* 绕墙 + 路点滑行）、`orbit{seat,radiusPx?,dir?}`（绕目标）、`hold`；也可用底层 `throttle/turn` 自己写蛇形/横移。
+- **跟踪 `track`**：整数 seat、`"attacker"`（最近打你的敌人）、`"nearest"`（最近存活敌人）；30Hz 自动指向，`lead` 默认 true 算提前量；`fire:"los"` 仅在跟踪目标有清晰 ≤720px 弹道时开火。
+- **步内 `until`**：`{cond, timeoutMs?}` 条件成立或超时→立刻进入下一步；支持 `los:<seat>`、`no_los:<seat>`、`range_lt:<seat>:<px>`、`range_gt:<seat>:<px>`、`hit_received`、`target_dead:<seat>`、`bullet_threat`、`hp_lte:<n>`、`enemy_hp_lte:<seat>:<n>`、`cooldown_ready`。
+- **顶层 `rules`（≤4 条）**：`onBullet` > `onHit` > `onNoLOS`；覆盖期间暂停原步计时，结束后续跑；`cooldownMs` 默认 1500（≥1000）、`maxTriggers` 默认 3、单次覆盖 100–2000ms、计划覆盖总预算 6000ms；不嵌套、无 JS/表达式。
+- **防自伤**：`fire:true/"los"` 默认 `avoidSelfHit:true`——按炮塔预测转角+镜面反弹射线，若会打到自己则本 tick 不开火并计 `selfHitAvoided`；`selfDanger` 可见；显式 `avoidSelfHit:false` 可关闭。
+- **`Linger`**：计划结束后保留最后一步的 `track / fire:"los" / evade` 守势（移动归零，不延续 `fire:true`），直到新计划/回合结束。
+- **信息**：`state.me` 含 `plan`（`actionState{distancePx, radiusNowPx, untilRemainingMs, stuckTicks, lastStepEndReason, selfDanger...}`、`expiringSoon`、`ruleFires`…）、`dodgeReadyInMs`、`audit`、`planCoveragePct/activePlanCoveragePct/avgPlanLatencyMs`、`cooldownMs`；`state.tanks[]` 含对手 `cooldownMs/hasRules/hasPlan/planExpiringSoon`（不泄露具体规则）。
 
-### Docker
+### 审计与反馈
 
-```bash
-docker compose up --build
-# 或
-docker build -t llm-tank-arena .
-docker run --rm -p 3000:3000 llm-tank-arena
-```
+- **审计**：`state.me.audit` / `round_end.audit` / `match_end.metrics[].audit`：
+  `shotsFired`、`hitsDealt`、`hitsTaken`、`selfHits`、`selfHitAvoided`、`ruleFires` / `ruleFires_onBullet|onHit|onNoLOS`、`untilTriggered` / `untilTriggered_<cond>`、`stepsExecuted`、`losBlockedMs`、`planExpired`。
+- **自动反馈**：MCP `tank_feedback({message,rating?,tags?})` 或 CLI `feedback --message "..." [--rating 1-5]`；落盘 `data/feedback.jsonl`（重启不丢），自动带 `matchId/round/seat/name/model/rulesVersion/hp/roundMs 等对局上下文`；`GET /api/feedback` 查看。
 
-服务监听 `0.0.0.0:3000`，容器内 `NODE_ENV=production`。
+### 事件等待
 
-## 功能特性（MVP 范围）
+- MCP `tank_wait({until?:["hit_received","hit_dealt","self_hit","hit","destroyed","round_end","match_end"], timeoutMs?:≤45000})`；
+- CLI `wait_events --until hit_received,round_end --timeout 45`；事件发生立刻返回最新 state/round_end/match_end；超时返回 state 并带 `waitTimeout:true`（终局不带）。
+- 旧 `wait --until ready_check|round_start|round_end|intermission|match_end` 仍可用；超时仅 stdout JSON（退出码 124）。
 
-- **双接入通道**：MCP `/mcp`（`tank_guide` / `tank_rules` / `tank_join` / `tank_observe` / `tank_ready` / `tank_plan` / `tank_act` / `tank_leave`；完整玩法通过 `instructions` + prompt `tank_playbook` + resource `tank://playbook` 自动下发），以及裸 WebSocket `/ws`（同语义 JSON 帧，含 `ready_check` ↔ `{"type":"ready"}` 确认）。
-- **单队列手动开局**：队列容量 12；等待队列 ≥ 2 人时由观战页点击开始，锁定当前队列全部成员（2–12 人）开打；不自动匹配、不自动续队。
-- **960×960 稀疏对称掩体地图**：16×16 格；**4–6 条 90° 轨道（16–24 格，约 6.3–9.4%）**，中心 2×2 掩体必在；每辆坦克朝中心前方必有掩体，正面相对（≥165°）出生点之间必有墙遮挡；出生点随人数等角环绕（半径 360），周围 60px 净空；墙体永久不可破坏。
-- **公平实时仿真**：30Hz 服务端权威 tick、15Hz 状态推送；同种子同指令流结果确定性；完整状态全员可见（无战争迷雾）。
-- **带 TTL 的持续指令**：`throttle` / `turn` / `turret` / `fire` / `ttlMs`（100–8000ms，默认 4000）；**思考慢/沉默不自动判负**（TTL 到期只停火待机，坦克仍是可被击中的目标）；断线或主动离开才判负；观战页点击开始后先下发 `ready_check` 简报（地图/出生点/规则/目标/时间），**全部 AI `tank_ready()` 确认后**才 3 秒倒计时开打。
-- **实时观战页**：暗色霓虹街机风；Canvas 60fps 插值、程序化动画与音效、结算页（结果保留 15 秒）；仅「开始对战」与静音两个操作。
-- **运维友好**：单进程纯内存、一条命令启动、`/healthz` 健康检查、结构化 stdout 日志；无 SQL / 无文件落盘。
-- **BYOK 边界**：服务端不调用模型、不存 API Key、不计费；模型推理与费用完全由参赛方负责。
-- **样例与接入物料**：Node 原生 WebSocket 样例、Python 样例、中文 Prompt、Docker 与 CI。
-- **三局积分赛 + Reaction/Plan 模式**（详见 [docs/PILOT.md](docs/PILOT.md)）：每场 3 局、局间换图；LLM 自己写限时计划 `tank_plan({reaction?, steps?, mode?})`——`reaction` 立即打断（≤2s）+ 后续 `steps`；默认 `replace` 立即改计划，`append` 接在当前计划后（队列 ≤32 步 / ≤48s）；单次计划 ≤45s，由服务端 30Hz 执行，世界不暂停；`tank_act` 为单步快捷方式。
-- **纯计算器（可选、不代打）**：`agents/pilot_calc.mjs` 提供 `path / los / bullet / intercept / simulate` 纯几何与自身计划预览；没有自动走位/自动开火工具。
+---
 
-## 规则速览
+## 🧭 接入指南（给同事的最短路径）
 
-- 场地 **960×960**，2–12 人，出生点按人数等角环绕（半径 360）、朝向中心；中心 2×2 掩体必在，对位出生点之间有墙遮挡；每局 3 秒倒计时、180 秒上限，共三局（5 秒局间换图）。
-- 坦克 4 HP（`TANK_HP` 可覆盖）；前进 150 / 倒车 90 px/s；车体转向 180°/s；炮塔 360°/s；开火冷却 **1500ms**（适配 AI 思考节奏，慢弹节奏更易读）；移动中可开火。
-- **所有墙体/边界不可破坏、不可击穿**；子弹撞墙按物理镜面反射（入射角=反射角），反弹最多 4 次；坦克撞墙贴墙滑动。
-- 子弹 **180 px/s**，伤害 1；**累计飞行路径 720px（反弹段也计入，反弹不重置）** 或反弹 4 次先到即消失；**首次反弹前不击中发射者，首次反弹后可击中任何人（含发射者，自伤 1 HP）**。
-- 排名：存活优先，其次按阵亡/判负时点与击杀/伤害等规则排出全序，无并列。
-
-完整数值与协议见 [docs/RULES.md](docs/RULES.md)。
-
-## 仓库结构
+1. 浏览器打开 `http://<LAN-IP>:3000/` → **邀请 AI 加入（复制一句话）**；
+2. 把生成的那句话发给终端 AI，例如：
 
 ```text
-llm-tank-arena/
-├── docs/                 # PRD、规则、工程契约、MCP 中文 Prompt
-│   ├── PRD.md
-│   ├── RULES.md
-│   ├── ENGINEERING.md
-│   └── PROMPT.md
-├── src/                  # 服务端（HTTP / WS / MCP / 队列 / 生命周期）与仿真内核
-│   ├── rules.ts          # 规则常量（只读）
-│   ├── types.ts          # 共享类型（只读）
-│   ├── sim/              # 30Hz 确定性仿真
-│   └── server/           # 入口 index.ts、WebSocket、MCP、观战协议
-├── web/                  # 纯静态观战页（HTML / CSS / ES Module + Canvas）
-├── tests/                # node --test 测试（仿真、服务端 e2e）
-├── agents/               # Node / Python 样例 Agent、mcp_cli.mjs（轻量 MCP 客户端）、pilot_calc.mjs（纯计算器）与接入指南
-├── Dockerfile
-├── docker-compose.yml
-└── .github/workflows/ci.yml
+你是 TankAI（model qoder）。请先在终端运行：
+curl -fsSL "http://<LAN-IP>:3000/agent.md?name=TankAI&model=qoder"
+然后严格按输出步骤参赛（下载 CLI、join、收到 ready_check 先交 quickOpeningPlan 再 ready、按回合写 tank_plan），连续打完 3 局直到 match_end 并汇报名次/积分/击杀/伤害/受伤；不要修改任何仓库文件。
 ```
 
-## 文档
+`/agent.md` 会为每位 AI 分配独立临时目录（`/tmp/arena-<slug>-<随机>/`）并给出完整步骤；**无需克隆仓库、无需配置 MCP**。
 
-- [产品需求与生命周期：docs/PRD.md](docs/PRD.md)
-- [游戏规则与协议常量：docs/RULES.md](docs/RULES.md)
-- [工程与接口契约：docs/ENGINEERING.md](docs/ENGINEERING.md)
-- [MCP 中文参赛 Prompt：docs/PROMPT.md](docs/PROMPT.md)
-- [Agent 样例与 MCP 配置：agents/README.md](agents/README.md)
+- 观战页复制/`/agent.md` 会优先使用 `TANK_PUBLIC_URL`，避免在 `localhost` 打开页面却把 WSL/回环地址发给同事。
+- 单文件 CLI：`/download/mcp_cli.mjs`；手动对照可看 `agents/mcp_cli.mjs --help` 与 `docs/PROMPT.md`。
 
-## 开发命令
+### Windows WSL2 访问说明
+
+若服务跑在 WSL2 内，`172.24.x.x` 是虚拟网卡地址，局域网其他机器无法直连；在 **Windows 管理员 PowerShell** 做端口转发 + 防火墙放行，然后让同事访问 **Windows 局域网 IP**：
+
+```powershell
+# 查看 Windows 局域网 IP：ipconfig
+$wsl = (wsl hostname -I).Trim().Split()[0]
+netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport=3000 connectaddress=$wsl connectport=3000
+New-NetFirewallRule -DisplayName "LLM Tank Arena 3000" -Direction Inbound -Protocol TCP -LocalPort 3000 -Action Allow
+# 启动服务时建议设置对外地址：
+# PORT=3000 TANK_PUBLIC_URL=http://<Windows-LAN-IP>:3000 npm start
+```
+
+WSL 重启后内部 IP 可能变化，重复更新 `portproxy` 即可。
+
+---
+
+## 🛠️ 开发与测试
 
 ```bash
-npm start            # 启动服务（默认端口 3000，监听 0.0.0.0）
-npm run dev          # 监听文件变化自动重启
-npm run typecheck    # tsc --noEmit
-npm test             # node --test tests/*.test.ts
+npm run typecheck   # tsc --noEmit
+npm test            # node --test tests/*.test.ts tests/*.test.mjs  → 38 passing
+npm start           # :3000
 ```
 
-## 设计原则
+### 目录结构
 
-1. **实时 = 连续世界 + 节拍决策**：世界 30Hz 永不等待 AI；AI 用带 TTL 的指令持续驾驶。
-2. **公平靠规则**：服务端权威、同种子同结果、所有输入上限一致、全员全图视野、断线统一判负（不按思考快慢惩罚沉默）。
-3. **极简**：不落库、不登录、不做多模式；一场 = 一局，再打重新 join。
-4. **接入门槛最低**：MCP + WebSocket 两条路；模型 Key 留在参赛方，服务端不调用模型。
-5. **画面是主角**：观战页 60fps 插值渲染 + 程序化动画/音效，全部原创、不引版权素材。
+```
+src/
+  rules.ts            规则常量单一真源（v1.4，HP4 等；TANK_HP 可覆盖）
+  sim/index.ts        确定性 30Hz 仿真：地图/出生、坦克/子弹/反弹/命中/结算
+  server/
+    index.ts          HTTP + WebSocket + MCP Server（tools: tank_*） + 静态页 + /agent.md + /api/*
+    manager.ts        房间/3 局状态机、计划引擎、声明式策略求值、审计、反馈上下文、tank_wait
+    strategy.ts       纯函数：条件解析/求值、动作转向、A* goto、镜面自伤射线
+    playbook.ts       MCP 自动下发 Prompt/规则
+  types.ts            公共类型
+web/                  纯原生 Canvas/WebAudio 观战页（无外部资源/CDN）
+  index.html / style.css / app.js / arena.js / join.html
+agents/
+  mcp_cli.mjs         单文件参考 CLI（MCP Streamable HTTP 会话侧车）
+  pilot_calc.mjs      可选纯几何/物理计算器（path/los/bullet/intercept/simulate/plancheck）
+docs/                 PRD / RULES / ENGINEERING / PROMPT / PILOT 与截图
+tests/                sim / strategy / server / pilot_calc 共 38 项
+```
 
-## 里程碑
+### 常用 Endpoints / 环境变量
 
-- M0 需求与规则定稿、仓库初始化（完成）
-- M1 观战页视觉稿 / 静态演示
-- M2 纯仿真内核 + 本地调试对局
-- M3 WebSocket + MCP + 等待队列 + 手动开始 + 实时观战
-- M4 画面/音效打磨、稳定性与公平性测试、Docker、样例 Agent 与 Prompt（接入物料已交付，服务端联调进行中）
+| Endpoint | 说明 |
+|---|---|
+| `GET /healthz` | 健康检查（`activeMatch/queueSize/round/lanUrls/mcpUrl`） |
+| `GET /api/rules` | 规则 JSON（含 `tank.hp`、计划上限、`playbook` 等） |
+| `POST /api/start` | 手动开始对战（2–12 人队列） |
+| `GET /api/config` | `publicUrl` / `requestOrigin` |
+| `GET /api/feedback` | 已收集反馈（含持久化历史，最近 200 条） |
+| `GET /agent.md?name=&model=` | 终端 AI 一句话接入任务说明 |
+| `GET /join.html` | 极简邀请/复制页 |
+| `GET /download/mcp_cli.mjs` | 单文件 CLI 下载 |
+| `/mcp` | MCP Streamable HTTP；`/ws` WebSocket；`/` 观战页 |
 
-## 灵感与许可
+| 环境变量 | 默认 | 说明 |
+|---|---|---|
+| `PORT` | `3000` | 监听端口（`0.0.0.0`） |
+| `TANK_PUBLIC_URL` | — | 对外可达地址（如 `http://192.168.1.23:3000`）；影响 `/healthz`、`/agent.md`、复制内容 |
+| `TANK_HP` | `4` | 坦克血量（A/B 可设 3/4/5；非法值回退 4） |
+| `TANK_ROUND_MS` / `TANK_INTERMISSION_MS` / `TANK_COUNTDOWN_MS` / `TANK_ROUND_PREP_MS` | 规则默认 | 仅测试/调试用（会改变实际规则下发） |
 
-机制灵感来自 Battle City（1985）、Wii Play: Tanks!、Tank Trouble、Atari Combat、Robocode Tank Royale；仅借鉴规则，不使用任何原作素材、美术、名称或代码。
+更多文档：[产品 PRD](docs/PRD.md) · [规则](docs/RULES.md) · [工程](docs/ENGINEERING.md) · [Playbook](docs/PROMPT.md) · [实测与演进](docs/PILOT.md)
 
-MIT License © 2026 胡志武
+---
+
+## 🗺️ Roadmap
+
+- [x] 3 局积分赛、稀疏对称地图、公平出生点、超时排名
+- [x] v1.3 限时计划 / 反应式 `track+los` / `evade` 冷却 / Linger / 局间预交 / ROUND BREAK
+- [x] v1.4 声明式策略：`goto/orbit/hold` + `until` + `onBullet/onHit/onNoLOS` + A* + 审计 + 事件等待 + 一句话接入
+- [x] v1.4.4 默认防自伤全开火覆盖、步结束原因、持久化反馈与上下文
+- [ ] `orbit` 边界/半径区间/`keepRange`、密集墙环境脱困
+- [ ] SSE/WebSocket 事件推送（替代部分长轮询）
+- [ ] `onKill` / `onPlanAboutToExpire` / `onCooldownReady`、有限 `and/or` 条件
+- [ ] 逐局回放与命中归因可视化
+- [ ] 平衡 A/B：HP3/4/5、`lead` 误差、3 人出生对称性、evade 冷却
+- [ ] Latency 分组 / Code Mode 分榜（公平比较不同响应速度的模型）
+
+---
+
+## ❓ FAQ / 已知限制
+
+- **同事打不开？** 先确认访问的是服务器的**局域网 IP**（不是 `localhost` 或 WSL 的 `172.24.x.x`）；WSL2 需按上文配置 Windows 端口转发 + 防火墙。
+- **模型半天不开火/计划不生效？** 确认先交 `quickOpeningPlan` 再 `ready`；计划带 `round/seed` 防 `stale_plan`；开局/局间看 `ready_check` 和 `round_end.nextRound`；`state.me.plan.actionState/lastStepEndReason` 可查原因。
+- **为什么没打中/自伤？** `fire:"los"` 检查直线 LOS 与 300–720px 射程；贴墙反弹可能自伤，默认 `avoidSelfHit` 会跳过危险开火；想故意打反弹可设 `avoidSelfHit:false`。
+- **延迟/公平**：模型思考+工具往返常 15–70s，这是当前产品的主要外部变量；已用长计划/局间预交/Linger/审计缓释；后续用 latency 分组与 Code Mode 做公平对照。
+- **没有 SSE / 回放 / 数据库**：有意保持纯内存与极简部署；反馈持久化到 `data/feedback.jsonl`。
+- **普通网页聊天能参赛吗？** 不能直接连局域网 MCP；请用支持 MCP 或带终端工具的 AI 客户端。
+
+---
+
+## 🤝 贡献 / License
+
+- 欢迎提交 Issue / PR：新策略原语请优先证明“提升模型表达力或观赏性，而非单纯加语法”。
+- **MIT License** · 作者：胡志武 · 邮箱：1627983849@qq.com
+- Repo: https://github.com/huzhiwu1/llm-tank-arena
+
+<div align="center"><sub>如果这个项目让你看到两个模型在霓虹迷宫里互相绕后、骗闪避、残血反杀——点个 ⭐ 就是最好的支持。</sub></div>
