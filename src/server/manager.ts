@@ -133,6 +133,7 @@ interface ActiveMatch {
   audit: Map<number, Record<string, number>>;
   lastAttackerBySeat: Map<number, number>;
   lastShotsFired: number[];
+  roundAuditBase: Map<number, Record<string, number>>;
   roundStartedAt: number;
   startedAt: number;
   lastTickAt: number;
@@ -219,6 +220,7 @@ export class Manager {
   private readonly countdownMs: number;
   private readonly roundPrepTimeoutMs: number;
   private waiters: Array<{ key: string; match: ActiveMatch; until: Set<string>; resolve: (v: Record<string, unknown>) => void; timer: NodeJS.Timeout }> = [];
+  private lastAuditBySeat: Map<number, Record<string, number>> = new Map();
 
   constructor(opts?: { port?: number }) {
     this.port = opts?.port ?? Number(process.env.PORT ?? 3000);
@@ -826,9 +828,13 @@ export class Manager {
   getFeedbackContext(key: string): Record<string, unknown> {
     const s = this.sessions.get(key);
     const matchId = this.activeMatch?.matchId ?? this.lastResult?.matchId ?? null;
+    const seat = s?.matchSeat;
+    const lastRound = this.lastResult?.payload ? (this.lastResult.payload.round ?? this.lastResult.payload.totalRounds) : null;
+    const audit = this.activeMatch ? (seat !== undefined ? this.activeMatch.audit.get(seat) : undefined) : (seat !== undefined ? this.lastAuditBySeat.get(seat) : undefined);
     return {
       ...(s ? { seat: s.matchSeat, name: s.name, model: s.model, state: s.state } : {}),
-      matchId, round: this.activeMatch?.round ?? null, phase: this.activeMatch?.phase ?? null,
+      matchId, round: this.activeMatch?.round ?? lastRound ?? null, phase: this.activeMatch?.phase ?? null,
+      audit: audit ? { ...audit } : null,
       rulesVersion: RULES_VERSION, hp: RULES.tank.hp, roundMs: this.roundMs, totalRounds: RULES.maxRounds,
     };
   }
@@ -878,7 +884,7 @@ export class Manager {
       round: 1, totalRounds: RULES.maxRounds, phase: "preparing",
       readySeats: new Set(), readyDeadlineAt: Date.now() + RULES.readyTimeoutMs,
       countdownEndsAt: 0, intermissionEndsAt: 0, intermissionMinEndsAt: 0, intermissionDeadline: 0, lastIntermissionBroadcastAt: 0,
-      lingers: new Map(), evadeReadyAt: new Map(), coverageTicks: new Map(), activeCoverageTicks: new Map(), lingerCoverageTicks: new Map(), playingTicks: 0, planLatencyMs: new Map(), hitTickBySeat: new Map(), audit: new Map(players.map((p) => [p.seat, { hitsDealt: 0, hitsTaken: 0, selfHits: 0, shotsFired: 0, ruleFires: 0, untilTriggered: 0, stepsExecuted: 0, losBlockedMs: 0, planExpired: 0 }])), lastAttackerBySeat: new Map(), lastShotsFired: new Array(players.length).fill(0), roundStartedAt: Date.now(),
+      lingers: new Map(), evadeReadyAt: new Map(), coverageTicks: new Map(), activeCoverageTicks: new Map(), lingerCoverageTicks: new Map(), playingTicks: 0, planLatencyMs: new Map(), hitTickBySeat: new Map(), audit: new Map(players.map((p) => [p.seat, { hitsDealt: 0, hitsTaken: 0, selfHits: 0, shotsFired: 0, ruleFires: 0, untilTriggered: 0, stepsExecuted: 0, losBlockedMs: 0, planExpired: 0 }])), lastAttackerBySeat: new Map(), lastShotsFired: new Array(players.length).fill(0), roundAuditBase: new Map(players.map((p) => [p.seat, {}])), roundStartedAt: Date.now(),
       startedAt: Date.now(), lastTickAt: Date.now(),
       events: [], nextEventSeq: 1, ended: false, plans: new Map(), totals,
       forfeitedSeats: new Set(), roundResults: [], playingDurationMs: 0,
@@ -1134,7 +1140,8 @@ export class Manager {
     let fire = step.fire === "los" ? visible : step.fire;
     if (fire === true && step.avoidSelfHit) {
       const aimDeg = this.slewTurretDeg(me, bearing);
-      if (bulletSelfDanger(me, aimDeg, match.sim.walls)) { fire = false; this.auditAdd(match, seat, "selfHitAvoided"); }
+      const sv = this.estimateSelfVel(me, step.throttle);
+      if (bulletSelfDanger(me, aimDeg, match.sim.walls, sv.vx, sv.vy)) { fire = false; this.auditAdd(match, seat, "selfHitAvoided"); }
     }
     let throttle = step.throttle;
     let turn = step.turn;
@@ -1173,6 +1180,18 @@ export class Manager {
 
   private buildAudit(match: ActiveMatch): Array<Record<string, unknown>> {
     return match.players.map((p) => ({ seat: p.seat, name: p.name, ...(match.audit.get(p.seat) ?? {}) }));
+  }
+
+  private buildRoundAuditDelta(match: ActiveMatch): Array<Record<string, unknown>> {
+    const out = match.players.map((p) => {
+      const cur = match.audit.get(p.seat) ?? {};
+      const base = match.roundAuditBase.get(p.seat) ?? {};
+      const delta: Record<string, number> = {};
+      for (const k of Object.keys(cur)) delta[k] = (cur[k] ?? 0) - (base[k] ?? 0);
+      return { seat: p.seat, name: p.name, ...delta };
+    });
+    for (const p of match.players) match.roundAuditBase.set(p.seat, { ...(match.audit.get(p.seat) ?? {}) });
+    return out;
   }
 
   private makeLinger(last: PlanStep): PlanStep {
@@ -1314,8 +1333,9 @@ export class Manager {
       if (!aim.visible && aim.hasTarget && !overlay) this.auditAdd(match, seat, "losBlockedMs", Math.round(TICK_MS));
     }
     let fireBool = fire === true;
+    const selfVel = this.estimateSelfVel(me, throttle);
     const selfDanger = (fireBool || step.fire === "los" || step.trackSeat !== undefined)
-      ? bulletSelfDanger(me, this.slewTurretDeg(me, aim.bearing), walls)
+      ? bulletSelfDanger(me, this.slewTurretDeg(me, aim.bearing), walls, selfVel.vx, selfVel.vy)
       : false;
     if (!overlay) plan.lastSelfDanger = selfDanger;
     if (fireBool && selfDanger && step.avoidSelfHit) {
@@ -1425,6 +1445,14 @@ export class Manager {
   private applyStep(match: ActiveMatch, seat: number, step: PlanStep, ticks: number): void {
     // 给 sim 的 ttl 略大于计划步 tick 数，实际换步/停止由 manager 精确驱动。
     this.applyStepCommand(match, seat, step, ticks);
+  }
+
+  private estimateSelfVel(me: TankState, throttle: number): { vx: number; vy: number } {
+    let sp = me.speed ?? 0;
+    if (throttle > 0.2) sp = Math.max(sp, 110);
+    else if (throttle < -0.2) sp = Math.min(sp, -70);
+    const rad = ((me.hullDeg ?? 0) * Math.PI) / 180;
+    return { vx: Math.cos(rad) * sp, vy: Math.sin(rad) * sp };
   }
 
   private slewTurretDeg(me: TankState, desiredDeg: number): number {
@@ -2042,7 +2070,8 @@ export class Manager {
       winnerSeat: ranking[0]?.seat ?? null,
       winnerName: ranking[0]?.name ?? null,
       scores: this.buildScores(match),
-      audit: this.buildAudit(match),
+      audit: this.buildRoundAuditDelta(match),
+      auditTotal: this.buildAudit(match),
       ...(nextPreview ? { nextRound: nextPreview } : {}),
     };
     match.roundResults.push({ ...payload });
@@ -2221,6 +2250,7 @@ export class Manager {
       conn.matchId = null;
       conn.lastEventSeq = 0;
     }
+    this.lastAuditBySeat = new Map(match.players.map((p) => [p.seat, { ...(match.audit.get(p.seat) ?? {}) }]));
     this.lastResult = { payload, matchId: match.matchId, at: Date.now() };
     this.notifyKindWaiters(match, "round_end");
     this.notifyKindWaiters(match, "match_end");

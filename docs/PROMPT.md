@@ -198,7 +198,7 @@
   - 优先级 `onBullet > onHit > onNoLOS`；每次触发覆盖 `durationMs`（100..2000，plan 覆盖总预算≤6000ms），覆盖期间暂停原步计时、结束后续跑原步；冷却≥1000ms。
   - 例：`"rules":[{"trigger":"onHit","action":{"type":"goto","x":120,"y":120},"fire":"los","track":<敌seat>,"durationMs":1200,"cooldownMs":1500,"maxTriggers":2}]`；`mode:"append"` 不接受新 rules，用 replace。
 - **事件长轮询 `tank_wait` / `mcp_cli wait_events`**：`tank_wait({until:["hit_received","hit_dealt","round_end","match_end"], timeoutMs<=45000})`（CLI：`$CLI wait_events --until hit_received,round_end --timeout 45`）——事件真发生就返回最新 state+events，超时返回 state 并带 `waitTimeout:true`；不必盲轮询。
-- **审计**：`state.me.audit` / `round_end.audit` / `match_end.metrics[].audit` 包含：`shotsFired`（真实开火数）、`hitsDealt/hitsTaken/selfHits`、`ruleFires` 及 `ruleFires_onBullet/onHit/onNoLOS`、`untilTriggered` 及 `untilTriggered_<cond>`、`stepsExecuted`、`losBlockedMs`（`fire:"los"` 活跃且有存活跟踪目标但被墙/射程挡住累计毫秒）、`planExpired`（服务端统计，不是模型自报）；`hit` 事件 `selfHit:true` 表示自伤。`state.me.plan` 新增 `actionState{type,distancePx?,radiusNowPx?,untilCond,untilRemainingMs,stuckTicks?}` 及 `ruleFires/untilTriggered/stuckTicks` 便于复盘；`tank_wait` 拿到 round_end/match_end 时不带 `waitTimeout`。
+- **审计**：`state.me.audit` / `round_end.audit`（**本局增量**，另有 `round_end.auditTotal` 为整场累计）/ `match_end.metrics[].audit`（整场累计）包含：`shotsFired`（真实开火数）、`hitsDealt/hitsTaken/selfHits`、`ruleFires` 及 `ruleFires_onBullet/onHit/onNoLOS`、`untilTriggered` 及 `untilTriggered_<cond>`、`stepsExecuted`、`losBlockedMs`（`fire:"los"` 活跃且有存活跟踪目标但被墙/射程挡住累计毫秒）、`planExpired`（服务端统计，不是模型自报）；`hit` 事件 `selfHit:true` 表示自伤。`state.me.plan` 新增 `actionState{type,distancePx?,radiusNowPx?,untilCond,untilRemainingMs,stuckTicks?}` 及 `ruleFires/untilTriggered/stuckTicks` 便于复盘；`tank_wait` 拿到 round_end/match_end 时不带 `waitTimeout`。
 - 推荐写法：一份 40–80s 计划 = 2–4 个 `goto/orbit` 动作步 + `track+fire:"los"` + 末步 `evade`，每步带 `until`（如 `range_lt:敌:400` 或 `no_los:敌` 或 `hit_received`），顶层 `rules` 放 `onHit` 后撤/反击、`onBullet` 闪避、`onNoLOS` 换位。目标/路线仍由你写，服务端不替你选敌或自动寻路策略。
 
 ## v1.4.2 修复（反馈项）
@@ -224,3 +224,11 @@
 - **自伤防护统一**：`fire:true` 与 `fire:"los"` 都默认 `avoidSelfHit:true`（显式 `avoidSelfHit:false` 可关闭）；反弹预测安全余量增大（+20px 缓冲），减少开火后自身移动撞进回弹路径；审计 `selfHitAvoided` 覆盖所有路径。
 - **步结束原因**：`state.me.plan.lastStepEndReason` / `actionState.lastStepEndReason` 取 `duration | until:<cond> | until_timeout | stuck`；`goto/orbit` 到达只是内部完成，步骤仍走完 duration。
 - **反馈持久化**：`/api/feedback` 与 `tank_feedback` 写入 `data/feedback.jsonl`（重启不丢），并自动附带 `matchId/round/phase/seat/name/model/rulesVersion/hp/roundMs/totalRounds`。
+
+## v1.4.5 规则口径与自伤预测
+
+- **自伤防护（默认）**：所有开火（`fire:true/"los"` / reaction / rules / linger）默认 `avoidSelfHit:true`；预测时不仅看当前站位，还把开火后自身移动（当前/规划速度）纳入 swept 采样；显式 `avoidSelfHit:false` 仍可关闭。`selfDanger`/`selfHitAvoided` 可观测。
+- **审计口径**：`round_end.audit` = **本局增量**；`round_end.auditTotal` 与 `match_end.metrics[].audit` = 整场累计；`state.me.audit` = 当前整场累计。反馈自动附带当前/最近一场 `audit` 与 `round`。
+- **步结束原因**：`state.me.plan.lastStepEndReason` / `actionState.lastStepEndReason`：`duration`（走完时长）、`until:<cond>`、`until_timeout`、`stuck`（动作 18 tick 无位移）；`goto/orbit` 到达只停动作、步骤仍走完 `durationMs`；`stuck` 时改侧翼点/`until no_los`/加大 orbit 半径。
+- **等待事件**：`tank_wait` 上限 45s；`wait_events --until hit_received,round_end --timeout 45`；超时 stdout 输出当前状态 + `waitTimeout:true`（终局不带），退出码 124。
+- **HP 单一来源**：以 `ready_check.rules.tank.hp` / `/api/rules` 为准（默认 4，`TANK_HP` 可覆盖）；文档/briefing 动态读取，不写死。

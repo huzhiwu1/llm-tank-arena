@@ -213,7 +213,7 @@ function rayRect(px: number, py: number, dx: number, dy: number, x0: number, y0:
 }
 
 /** Ray from tank along bearing with specular bounces; true if a bounced bullet would hit self. */
-export function bulletSelfDanger(me: TankState, bearingDeg: number, walls: Wall[]): boolean {
+export function bulletSelfDanger(me: TankState, bearingDeg: number, walls: Wall[], vx = 0, vy = 0): boolean {
   const maxDist = RULES.bullet.maxDistancePx;
   const maxB = RULES.bullet.maxBounces;
   const rad = (bearingDeg * Math.PI) / 180;
@@ -239,10 +239,17 @@ export function bulletSelfDanger(me: TankState, bearingDeg: number, walls: Wall[
     const seg = Math.min(Number.isFinite(bestT) ? bestT : maxDist - traveled, maxDist - traveled);
     // check self intersection after at least one bounce (skip initial launch)
     if (bounces >= 1 && seg > 0) {
-      const rx = me.x - x, ry = me.y - y;
-      const proj = Math.max(0, Math.min(seg, rx * dx + ry * dy));
-      const cx = x + dx * proj, cy = y + dy * proj;
-      if (Math.hypot(me.x - cx, me.y - cy) <= RULES.tank.radius + RULES.bullet.radius + 20) return true;
+      const margin = RULES.tank.radius + RULES.bullet.radius + 20;
+      // swept prediction: sample bullet segment against self position at same flight time (moving tank)
+      const samples = 5;
+      for (let k = 0; k < samples; k++) {
+        const frac = k / (samples - 1);
+        const sDist = seg * frac;
+        const tTime = (traveled + sDist) / RULES.bullet.speed;
+        const sx = me.x + vx * tTime, sy = me.y + vy * tTime;
+        const bx = x + dx * sDist, by = y + dy * sDist;
+        if (Math.hypot(sx - bx, sy - by) <= margin) return true;
+      }
     }
     traveled += seg;
     if (traveled >= maxDist - 1 || !Number.isFinite(bestT)) return false;
