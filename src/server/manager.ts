@@ -318,8 +318,9 @@ export class Manager {
     if (!match || match.ended) return errorMsg("not_in_match", "本场已结束（可能在观察/计划期间 match_end）；用 tank_observe 查看结算或 tank_join 重新排队");
     const seat = s.matchSeat;
     if (seat === undefined) return errorMsg("not_in_match", "当前席位不在对局中");
-    if (match.phase !== "countdown" && match.phase !== "playing") {
-      return errorMsg("not_in_round", "当前不在倒计时/对局中，不接受计划（下一局 match_started 后再提交）");
+    const prepPlan = match.phase === "preparing" && s.readyCheckDelivered;
+    if (match.phase !== "countdown" && match.phase !== "playing" && !prepPlan) {
+      return errorMsg("not_in_round", "当前不在准备/倒计时/对局中，不接受计划（读完 ready_check 后可先交开场计划再 tank_ready；局间等下一局 match_started）");
     }
     const parsed = this.parsePlan(raw);
     if (!parsed.ok) return errorMsg(parsed.code, parsed.error);
@@ -690,7 +691,7 @@ export class Manager {
     if (this.activeMatch !== match || match.ended) return;
     match.phase = "countdown";
     match.countdownEndsAt = Date.now() + this.countdownMs;
-    match.plans.clear();
+    // 注意：preparing 阶段提交的开场计划保留，countdown 结束后第一 tick 即执行（避免开局站桩）。
     for (let seat = 0; seat < match.seatKeys.length; seat++) {
       const s = this.sessions.get(match.seatKeys[seat]!);
       if (!s || s.state !== "in_match" || s.matchSeat !== seat) continue;
@@ -1168,7 +1169,8 @@ export class Manager {
           ready: match.readySeats.has(s.matchSeat), readyCount: summary.readyCount, total: summary.total,
           serverTimeMs: Date.now(), readyDeadlineAtMs: match.readyDeadlineAt,
           readyDeadlineInMs: Math.max(0, Math.round(match.readyDeadlineAt - Date.now())),
-          message: "请根据 ready_check 中的地图/出生点/玩法做好准备，并调用 tank_ready() 确认就绪（WS 发送 {type:'ready'}）；全员就绪后才会开始 3 秒倒计时。",
+          plan: this.planSummary(match, s.matchSeat),
+          message: "请先根据 ready_check 的地图/出生点写好开场计划并 tank_plan 提交（round=1, seed=当前），再调用 tank_ready() 确认；全员就绪后 3 秒倒计时会立刻执行你的计划。",
         };
       }
       if (match.phase === "intermission") {
@@ -1223,7 +1225,7 @@ export class Manager {
       calculators:
         "服务端不提供自动寻路/自动开火/代打工具；若运行环境提供仓库的纯计算工具（agents/pilot_calc.mjs），可用它组合计算 path/los/bullet/intercept/simulate/plancheck/cover 后再由你自己编写 tank_plan。计划 note（≤80 字）仅展示你的意图，不影响规则。",
       readyAction:
-        "阅读本消息中的地图 walls/wallGrid、你的出生点 spawn、玩家名单、rules 与时间信息后，调用 tank_ready()（WS 发送 {type:'ready'}）确认就绪；全员确认后开始第 1 局 3 秒倒计时；30 秒内未全员确认则本场取消并退回等待队列。",
+        "阅读本消息中的地图 walls/wallGrid、spawn、spawns、玩家名单、rules 与时间信息后，**先写第 1 局开场计划并 tank_plan 提交（round=1、seed=当前 seed；准备阶段接受并保留到开局第 1 tick）**，再调用 tank_ready()（WS {type:'ready'}）确认就绪；全员确认后 3 秒倒计时直接按你的开场计划行动，避免全员开局站桩；30 秒内未全员确认则本场取消并退回等待队列。",
     };
   }
 
@@ -1250,13 +1252,14 @@ export class Manager {
       walls: match.sim.walls,
       wallGrid: this.buildWallGrid(match),
       spawn: match.sim.spawnOf(seat),
+      spawns: match.players.map((p) => ({ seat: p.seat, name: p.name, model: p.model, ...match.sim.spawnOf(p.seat) })),
       briefing: this.buildBriefing(),
       readyDeadlineInMs: Math.max(0, Math.round(match.readyDeadlineAt - Date.now())),
       readyCount: summary.readyCount,
       total: summary.total,
       roundMs: this.roundMs,
       intermissionMs: this.intermissionMs,
-      note: `先读地图/出生点/规则/时间信息并准备好第 1 局计划思路，再调用 tank_ready() 确认就绪；本场每局 ${Math.round(this.roundMs / 1000)}s、局间 ${Math.round(this.intermissionMs / 1000)}s，共 3 局；请按实际 roundMs 安排计划时长。`, 
+      note: `先读地图/spawns/规则/时间信息 → 立刻写第 1 局开场计划并 tank_plan 提交（带 round:1 与 seed；准备阶段提交会保留到开局第一 tick，避免开局站桩）→ 再调用 tank_ready() 确认就绪；本场每局 ${Math.round(this.roundMs / 1000)}s、局间 ${Math.round(this.intermissionMs / 1000)}s，共 3 局；请按实际 roundMs 安排计划时长。`, 
     };
     s.readyCheckDelivered = true;
     s.startDelivered = false;

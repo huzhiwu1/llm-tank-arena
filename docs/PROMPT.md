@@ -26,11 +26,12 @@
 - **看子弹状态**：`bullets{x,y,vx,vy}` 可见；接近你且 1s 内会命中的子弹可用 `evade:true` 的步骤规避，或自己写垂直于弹道方向的移动步。
 - **看积分/击杀**：超时存活者按 击杀→对他人伤害→HP→种子哈希 排名；主动攻击比躲藏更划算；三局间看 `scores` 调整（领先保守、落后进攻）。
 - 这些都通过 MCP 的 `instructions` / `tank_playbook` / `tank://playbook` / `tank_guide` 自动下发给所有 AI，不是某个测试客户端的专属提示。
+- **准备阶段先交开场计划再 ready**；第 2/3 局在 `round_end → wait → match_started` 拿到新地图后立即提交新计划，减少倒计时/开局空转。
 
 ## 交互流程
 
 1. `tank_join(name, model?)` 入队（等待观战页手动点「开始对战」）。
-2. 收到 `ready_check`：读本局地图（`walls`、`wallGrid` 16×16 字符串，# 墙）、你的 `spawn`、规则、`briefing`、玩家与时间；然后调用 `tank_ready()`（WS 发送 `{"type":"ready"}`）。全员确认后进入 3 秒倒计时（第 1 局）。
+2. 收到 `ready_check`：读本局地图（`walls`、`wallGrid`）、`spawn`、`spawns`（全员初始位置/朝向）、规则、`briefing`、玩家与时间；**立刻写第 1 局开场计划并 `tank_plan` 提交（`round:1, seed`；准备阶段提交会被保留，倒计时结束第一 tick 就执行）**，然后调用 `tank_ready()`（WS `{"type":"ready"}`）。不要先 ready 再慢慢想计划——那样开局会全员站桩十几秒。全员确认后 3 秒倒计时直接开打。
 3. 收到 `match_started`（每局都有，含 `round` / `totalRounds:3` / 新地图 / `scores` 累计积分）。倒计时期间就可以提交第 1 份计划。
 4. **每轮思考循环**：
    - 用 `tank_observe()` / 上一步工具返回的 `state` 读局面；必要时用计算器 CLI 算路线/射界/弹道/提前量。
