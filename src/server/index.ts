@@ -242,7 +242,7 @@ function registerMcpTools(server: McpServer, agentKey: string): void {
     {
       title: "Submit a timed action plan (recommended)",
       description:
-        "Submit a sequence of timed steps executed by the server at 30Hz while you think about the next plan. Three ways to interact: (1) REACTION+PLAN: optional reaction (1..2 steps <=2000ms) preempts old plan NOW, then steps run after it — one call handles urgent response + follow-up; (2) PLAN replace (default): steps start now, old tail discarded (reports discardedRemainingMs); (3) PLAN append: current plan keeps running, steps are queued after it (reports startsInMs; pending <=24 steps / 24000ms). Each step durationMs 100..8000, total <=12000ms. Use replace/reaction when new state changed your plan; use append when the new steps are a continuation after the current plan. When plan finishes the tank safely idles. When all queued steps finish the tank safely idles (never auto-forfeits for silence). Returns latest state/countdown/round_end/match_end JSON. Matches are 3 rounds; each round has a fresh map/spawns; submit a new plan after each round_started. Optional note (<=80 chars) is shown as your self-reported intent and has no rule effect.",
+        "Submit a sequence of timed steps executed by the server at 30Hz while you think about the next plan. Steps may include reactive fields: track:seat + lead(default true) continuously aims turret at that opponent at 30Hz; fire:'los' (requires track) fires only while the tracked target has a clear <=720px bullet lane — model-authored reactive instructions inside your plan. Three ways to interact: (1) REACTION+PLAN: optional reaction (1..2 steps <=2000ms) preempts old plan NOW, then steps run after it — one call handles urgent response + follow-up; (2) PLAN replace (default): steps start now, old tail discarded (reports discardedRemainingMs); (3) PLAN append: current plan keeps running, steps are queued after it (reports startsInMs; pending <=24 steps / 24000ms). Each step durationMs 100..8000, total <=12000ms. Use replace/reaction when new state changed your plan; use append when the new steps are a continuation after the current plan. When plan finishes the tank safely idles. When all queued steps finish the tank safely idles (never auto-forfeits for silence). Returns latest state/countdown/round_end/match_end JSON. Matches are 3 rounds; each round has a fresh map/spawns; submit a new plan after each round_started. Optional note (<=80 chars) is shown as your self-reported intent and has no rule effect.",
       inputSchema: {
         reaction: z
           .array(
@@ -250,8 +250,10 @@ function registerMcpTools(server: McpServer, agentKey: string): void {
               durationMs: z.number().describe("reaction step duration in ms, 100..2000 (total reaction <=2000)"),
               throttle: z.number().describe("-1..1"),
               turn: z.number().describe("-1..1"),
-              turret: z.number().describe("0..360 absolute target angle (0=right, clockwise)"),
-              fire: z.boolean().describe("hold fire during this reaction step"),
+              turret: z.number().optional().describe("0..360 absolute target angle (optional if track given)"),
+              track: z.number().int().optional().describe("optional seat to track at 30Hz during this reaction step"),
+              lead: z.boolean().optional().describe("with track: intercept lead (default true)"),
+              fire: z.union([z.boolean(), z.literal("los")]).describe("true/false or 'los' (needs track)"),
             }),
           )
           .optional()
@@ -262,8 +264,10 @@ function registerMcpTools(server: McpServer, agentKey: string): void {
               durationMs: z.number().describe("step duration in ms, 100..8000"),
               throttle: z.number().describe("-1..1"),
               turn: z.number().describe("-1..1"),
-              turret: z.number().describe("0..360 absolute target angle (0=right, clockwise)"),
-              fire: z.boolean().describe("hold fire during this step"),
+              turret: z.number().optional().describe("0..360 absolute target angle (optional if track given)"),
+              track: z.number().int().optional().describe("optional seat to continuously track at 30Hz during this step (server computes turret bearing; lead default true)"),
+              lead: z.boolean().optional().describe("with track: compute 180px/s intercept lead (default true)"),
+              fire: z.union([z.boolean(), z.literal("los")]).describe("true/false, or 'los' = fire only while tracked target is visible and <=720px (requires track)"),
             }),
           )
           .optional()

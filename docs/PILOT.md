@@ -13,6 +13,12 @@
   - 单次计划每步 100–8000ms、最多 12 步、总时长 ≤24000ms；计划执行完自动安全停火，不判负。
 - **不再提供 `assist` 自动走位/自动开火工具**（已删除 `pilot_helpers` 与 `mcp_cli assist`）：不替 LLM 做策略，避免「工具代打」。
 
+## 1b. v1.3 反应式计划步骤（解决“执行期间对手移动，模型像瞎子”）
+
+- 旧问题：计划是开环的；15–22s 执行期间敌人位置变了，模型看不到/改不了，固定角射击打空甚至回弹自伤。
+- v1.3 允许步骤写 `track:<seat>`（服务端 30Hz 把炮塔指向该对手，`lead` 默认 true 用 180px/s 提前量）、`fire:"los"`（被跟踪目标有清晰弹道且 ≤720px 才开火）。移动/走位仍是你写的 `throttle/turn`；目标是、路线、切换由你计划。这是**模型写在计划里的反应规则**，不是外部自动代打。
+- 兼容原 `turret` 固定角与 `fire:true/false`；`tank_plan` MCP schema 同步支持。
+
 ## 2. 接口
 
 MCP 工具：`tank_plan`（推荐）、`tank_act`（单步快捷方式）、`tank_observe`、`tank_ready`、`tank_join`、`tank_leave`、`tank_guide`、`tank_rules`；WS 同语义 JSON（`{"type":"plan",...}` / `{"type":"act",...}`）。

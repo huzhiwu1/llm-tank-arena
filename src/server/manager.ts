@@ -47,7 +47,11 @@ interface PlanStep {
   throttle: number;
   turn: number;
   turret: number;
-  fire: boolean;
+  fire: boolean | "los";
+  /** 可选：本步 30Hz 持续跟踪该 seat 的炮塔（由模型写在计划里的反应规则，不是外部代打） */
+  trackSeat?: number;
+  /** trackSeat 时是否计算 180px/s 弹道提前量（默认 true） */
+  lead?: boolean;
 }
 
 interface PlanState {
@@ -389,7 +393,8 @@ export class Manager {
         note: parsed.note,
       };
       match.plans.set(seat, plan);
-      this.applyStep(match, seat, first, plan.ticksRemaining);
+      if (this.isReactiveStep(first)) this.applyReactiveStep(match, seat, first, match.sim.snapshot());
+      else this.applyStep(match, seat, first, plan.ticksRemaining);
       const totalTicks = parsed.steps.reduce((sum, st) => sum + stepTicks(st), 0);
       const reactionTicks = parsed.steps.slice(0, parsed.reactionSteps).reduce((sum, st) => sum + stepTicks(st), 0);
       ack = {
@@ -462,16 +467,34 @@ export class Manager {
       const o = rs as Record<string, unknown>;
       if (typeof o.throttle !== "number" || !Number.isFinite(o.throttle)) return { ok: false, code: "invalid_plan", error: `steps[${i}].throttle 必须是有限数字` };
       if (typeof o.turn !== "number" || !Number.isFinite(o.turn)) return { ok: false, code: "invalid_plan", error: `steps[${i}].turn 必须是有限数字` };
-      if (typeof o.turret !== "number" || !Number.isFinite(o.turret)) return { ok: false, code: "invalid_plan", error: `steps[${i}].turret 必须是有限数字` };
-      if (typeof o.fire !== "boolean") return { ok: false, code: "invalid_plan", error: `steps[${i}].fire 必须是布尔` };
+      const hasTrack = o.track !== undefined;
+      let trackSeat: number | undefined;
+      if (hasTrack) {
+        if (typeof o.track !== "number" || !Number.isInteger(o.track) || o.track < 0) {
+          return { ok: false, code: "invalid_plan", error: `steps[${i}].track 必须是 seat 整数` };
+        }
+        trackSeat = o.track;
+      }
+      let turret = 0;
+      if (o.turret !== undefined) {
+        if (typeof o.turret !== "number" || !Number.isFinite(o.turret)) return { ok: false, code: "invalid_plan", error: `steps[${i}].turret 必须是有限数字` };
+        turret = normDeg(o.turret);
+      } else if (!hasTrack) {
+        return { ok: false, code: "invalid_plan", error: `steps[${i}] 必须提供 turret 或 track` };
+      }
+      let fireVal: boolean | "los";
+      if (typeof o.fire === "boolean") fireVal = o.fire;
+      else if (o.fire === "los") fireVal = "los";
+      else return { ok: false, code: "invalid_plan", error: `steps[${i}].fire 必须是 boolean 或 "los"` };
+      if (fireVal === "los" && !hasTrack) return { ok: false, code: "invalid_plan", error: `steps[${i}].fire="los" 需要同时提供 track` };
+      if (o.lead !== undefined && typeof o.lead !== "boolean") return { ok: false, code: "invalid_plan", error: `steps[${i}].lead 必须是布尔` };
       if (typeof o.durationMs !== "number" || !Number.isFinite(o.durationMs)) return { ok: false, code: "invalid_plan", error: `steps[${i}].durationMs 必须是有限数字` };
       const maxMs = isReaction ? RULES.plan.reactionMaxMs : RULES.plan.stepMaxMs;
       const durationMs = Math.round(clampNum(o.durationMs, RULES.plan.stepMinMs, maxMs));
       if (isReaction) reactionDurationMs += durationMs;
       const throttle = clampNum(o.throttle, RULES.command.throttle[0], RULES.command.throttle[1]);
       const turn = clampNum(o.turn, RULES.command.turn[0], RULES.command.turn[1]);
-      const turret = normDeg(o.turret);
-      steps.push({ durationMs, throttle, turn, turret, fire: o.fire });
+      steps.push({ durationMs, throttle, turn, turret, fire: fireVal, ...(hasTrack ? { trackSeat, lead: o.lead !== false } : {}) });
       total += durationMs;
     }
     if (reactionDurationMs > RULES.plan.reactionMaxMs) {
@@ -728,6 +751,7 @@ export class Manager {
     }
     // playing：先推进计划步，再推进 30Hz 世界，再扣减计划 tick。
     this.advancePlans(match);
+    this.updateReactivePlans(match);
     const result = match.sim.step();
     match.lastTickAt = Date.now();
     this.addEvents(match, result.events);
@@ -743,12 +767,77 @@ export class Manager {
 
   // ---------- plan engine ----------
 
+  private static segmentHitsWall(ax: number, ay: number, bx: number, by: number, w: { x: number; y: number; w: number; h: number }, inflate: number): boolean {
+    const x0 = w.x - inflate, x1 = w.x + w.w + inflate, y0 = w.y - inflate, y1 = w.y + w.h + inflate;
+    const dx = bx - ax, dy = by - ay;
+    let t0 = 0, t1 = 1;
+    const clip = (p: number, q: number): boolean => {
+      if (Math.abs(p) < 1e-12) return q >= 0;
+      const r = q / p;
+      if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; }
+      return true;
+    };
+    if (!clip(-dx, ax - x0) || !clip(dx, x1 - ax) || !clip(-dy, ay - y0) || !clip(dy, y1 - ay)) return false;
+    return t0 <= t1;
+  }
+
+  private isReactiveStep(step: PlanStep): boolean {
+    return step.trackSeat !== undefined || step.fire === "los";
+  }
+
+  private applyReactiveStep(match: ActiveMatch, seat: number, step: PlanStep, snap?: SimSnapshot): void {
+    const s = snap ?? match.sim.snapshot();
+    const me = s.tanks.find((t) => t.seat === seat);
+    if (!me) return;
+    let bearing = me.command?.turretTargetDeg ?? me.turretDeg;
+    let visible = false;
+    let target: TankState | undefined;
+    if (step.trackSeat !== undefined) {
+      target = s.tanks.find((t) => t.seat === step.trackSeat);
+      if (target && target.alive && !target.forfeited) {
+        let ax = target.x, ay = target.y;
+        if (step.lead !== false) {
+          const sp = target.speed ?? 0;
+          const hr = ((target.hullDeg ?? 0) * Math.PI) / 180;
+          const vx = Math.cos(hr) * sp, vy = Math.sin(hr) * sp;
+          let t = 0;
+          for (let i = 0; i < 4; i++) {
+            ax = target.x + vx * t; ay = target.y + vy * t;
+            t = Math.min(Math.hypot(ax - me.x, ay - me.y) / RULES.bullet.speed, 3.5);
+          }
+          ax = target.x + vx * t; ay = target.y + vy * t;
+        }
+        bearing = normDeg((Math.atan2(ay - me.y, ax - me.x) * 180) / Math.PI);
+        const dist = Math.hypot(target.x - me.x, target.y - me.y);
+        let blocked = false;
+        for (const w of match.sim.walls) {
+          if (Manager.segmentHitsWall(me.x, me.y, target.x, target.y, w, RULES.bullet.radius + 2)) { blocked = true; break; }
+        }
+        visible = !blocked && dist <= RULES.bullet.maxDistancePx - 8 && dist >= 40;
+      }
+    }
+    const fire = step.fire === "los" ? visible : step.fire;
+    this.applyStepCommand(match, seat, { ...step, turret: Math.round(bearing * 10) / 10, fire }, Math.max(1, stepTicks(step)));
+  }
+
+  private updateReactivePlans(match: ActiveMatch): void {
+    let snap: SimSnapshot | null = null;
+    for (const [seat, plan] of match.plans) {
+      const step = plan.steps[plan.index];
+      if (!step || !this.isReactiveStep(step)) continue;
+      if (!snap) snap = match.sim.snapshot();
+      this.applyReactiveStep(match, seat, step, snap);
+    }
+  }
+
+  private applyStepCommand(match: ActiveMatch, seat: number, step: PlanStep, ticks: number): void {
+    const ttlMs = clampNum(Math.ceil((ticks * 1000) / RULES.tickHz) + 1, RULES.command.ttlMsMin, RULES.command.ttlMsMax);
+    match.sim.applyCommand(seat, { throttle: step.throttle, turn: step.turn, turret: step.turret, fire: step.fire === true, ttlMs });
+  }
+
   private applyStep(match: ActiveMatch, seat: number, step: PlanStep, ticks: number): void {
     // 给 sim 的 ttl 略大于计划步 tick 数，实际换步/停止由 manager 精确驱动。
-    const ttlMs = clampNum(Math.ceil((ticks * 1000) / RULES.tickHz) + 1, RULES.command.ttlMsMin, RULES.command.ttlMsMax);
-    match.sim.applyCommand(seat, {
-      throttle: step.throttle, turn: step.turn, turret: step.turret, fire: step.fire, ttlMs,
-    });
+    this.applyStepCommand(match, seat, step, ticks);
   }
 
   private stopSeat(match: ActiveMatch, seat: number, lastTurret = 0): void {
@@ -763,7 +852,8 @@ export class Manager {
         plan.index = next;
         const step = plan.steps[next]!;
         plan.ticksRemaining = stepTicks(step);
-        this.applyStep(match, seat, step, plan.ticksRemaining);
+        if (this.isReactiveStep(step)) this.applyReactiveStep(match, seat, step, match.sim.snapshot());
+        else this.applyStep(match, seat, step, plan.ticksRemaining);
       } else {
         const last = plan.steps[plan.index];
         match.plans.delete(seat);
@@ -1071,7 +1161,7 @@ export class Manager {
       plan:
         "每次思考提交一份「限时计划」：tank_plan({reaction?:[{durationMs,throttle,turn,turret,fire}...], steps?:[...], note?, mode?})，或 WS 发送 {type:'plan',...}。reaction（1–2 步、总量≤2000ms）会立即打断旧计划并执行，随后 steps 接上（reaction+plan 模式）；steps 每步 100–8000ms、含 reaction 最多 12 步、单次总时长 ≤24000ms；服务端按 30Hz 顺序执行，执行完自动安全停火。默认 mode='replace' 立即覆盖旧计划（回执 discardedRemainingMs）；想接着当前计划后面执行用 mode='append'（回执 startsInMs；当前剩余+追加后 ≤24 步 / ≤48000ms，超限返回 plan_too_long）。计划时长应覆盖你下一次思考的时间（如思考 8s 就写 8–10s 计划），计划执行期间你可继续思考下一份计划；世界永不暂停。单步兼容接口 tank_act(...,ttlMs) 等价 1 步计划（TTL 100–8000ms，默认 4000）。",
       controls:
-        "每步字段：throttle -1..1（前进 150 / 倒车 90 px/s，加速度 300）；turn -1..1（车体角速度 ±180°/s；正值顺时针增加 hullDeg，负值逆时针）；turret 0..360 绝对目标角（0°=右，顺时针，90°=下；炮塔 360°/s 最短弧）；fire 布尔（冷却 1500ms，按住会按冷却连发；移动/转向中可开火）。",
+        "每步字段：throttle -1..1（前进 150 / 倒车 90 px/s，加速度 300）；turn -1..1（车体角速度 ±180°/s；正值顺时针增加 hullDeg，负值逆时针）；turret 0..360 绝对目标角（提供 track 时可省略）；可写 track:<seat> 让服务端 30Hz 持续把炮塔指向该对手（lead 默认 true 自动算 180px/s 弹道提前量），fire 可为 true/false/'los'（'los' 仅当跟踪目标有清晰弹道且距离≤720 时开火）；turret 0..360 绝对目标角（0°=右，顺时针，90°=下；炮塔 360°/s 最短弧）；fire 布尔（冷却 1500ms，按住会按冷却连发；移动/转向中可开火）。",
       rules:
         "子弹 180 px/s、伤害 1；累计总路径 720px（所有反弹段也计入，反弹不重置）或反弹 4 次先到消失；所有墙体/边界不可破坏且按镜面反射（入射角=反射角：竖直面翻 vx、水平面翻 vy、角点双翻）；子弹首次反弹前不会击中发射者，首次反弹后可以击中任何人（包括发射者自己，自伤 1 HP）；坦克被墙阻挡可贴墙滑动。",
       timeAndInfo:

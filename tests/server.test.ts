@@ -92,7 +92,7 @@ async function startAgent(name: string, model?: string): Promise<{ ws: WsClient;
 }
 function assertReadyCheck(msg: AnyMsg, total = 2): void {
   assert.equal(msg.type, "ready_check");
-  assert.equal(msg.rulesVersion, "1.2");
+  assert.equal(msg.rulesVersion, "1.3");
   assert.equal(msg.round, 1);
   assert.equal(msg.totalRounds, 3);
   assert.equal(msg.rules.maxRounds, 3);
@@ -153,7 +153,7 @@ test("WS full 3-round match: ready → plan replace/append/reaction → round_en
   const rulesRes = await fetch(`${base}/api/rules`);
   assert.equal(rulesRes.status, 200);
   const rules = (await rulesRes.json()) as AnyMsg;
-  assert.equal(rules.rulesVersion, "1.2");
+  assert.equal(rules.rulesVersion, "1.3");
   assert.equal(rules.maxRounds, 3);
   assert.equal(rules.plan.reactionMaxSteps, 2);
   assert.equal(rules.plan.stepMaxMs, 8000);
@@ -256,7 +256,7 @@ test("WS full 3-round match: ready → plan replace/append/reaction → round_en
   assert.equal(st1.time.round, 1);
   assert.equal(typeof st1.me.damageTaken, "number");
   assert.equal(typeof st1.me.sinceLastCommandMs, "number");
-  assert.equal(st1.rulesVersion, "1.2");
+  assert.equal(st1.rulesVersion, "1.3");
 
   // B sends a quick single-step plan during play too
   b.ws.send({ type: "plan", steps: [{ durationMs: 9000, throttle: 1, turn: 0, turret: 225, fire: false }] });
@@ -400,7 +400,7 @@ test("MCP smoke: playbook/rules/tank_plan reaction+append, 3-round result delive
     return JSON.parse(text) as AnyMsg;
   };
   const rules = parse(await client.callTool({ name: "tank_rules", arguments: {} }));
-  assert.equal(rules.rulesVersion, "1.2");
+  assert.equal(rules.rulesVersion, "1.3");
   assert.equal(rules.plan.totalMaxMs, 24000);
   assert.equal(rules.plan.queueMaxMs, 48000);
   assert.equal(rules.maxRounds, 3);

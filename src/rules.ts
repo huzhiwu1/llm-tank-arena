@@ -1,6 +1,6 @@
 // 规则常量（与 docs/RULES.md 同步）。所有模块只读引用，不在运行时修改。
 
-export const RULES_VERSION = "1.2";
+export const RULES_VERSION = "1.3";
 
 export const RULES = {
   rulesVersion: RULES_VERSION,

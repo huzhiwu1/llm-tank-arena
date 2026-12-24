@@ -8,7 +8,7 @@
 2. 最多调 1–2 个计算器（常用：`intercept` 算提前角、`los` 确认射界、`path` 取一个绕侧点）；不要无休止枚举。
 3. 立刻写一份 **3–4 步、总时长 12–20s** 的计划（覆盖你的下一次思考）：
    - 无射界：1 步绕向侧翼点（`throttle:1`, `turn:±0.5~0.8`, `turret` 指敌），1 步横移/到达，1 步停稳瞄准；
-   - 有射界（`los` 为真）：1 步对准（`turret`=提前角，`fire:false` 或短 `fire:true`），1–2 步 `fire:true`。**开火方式自由**：可以站桩瞄准连发，也可以边走边打；任何含 `fire:true` 的计划提交前建议跑 `plancheck --plan` 查 selfDanger（720px 总程更短，但近墙回弹仍会自伤）。
+   - 有射界（`los` 为真）：1 步对准（`turret`=提前角，`fire:false` 或短 `fire:true`），1–2 步 `fire:true`。**开火方式自由**：可以站桩瞄准连发，也可以边走边打；也可直接写 `track:敌seat, fire:"los"` 让该步自动跟瞄并在有射界时开火。任何含固定角度 `fire:true` 的计划提交前建议跑 `plancheck --plan` 查 selfDanger。
    - 情况突变（被击中/敌人贴脸）：把第一步放进 `reaction`（≤2s），后面照常 `steps`，一次提交。
 4. 提交 `tank_plan` 后，看回执 `planAck` 与返回的 state/round_end/match_end 立即进入下一轮；`me.plan.planRemainingMs` 告诉你旧计划还剩多久。
 
@@ -48,7 +48,11 @@
 }
 ```
 
-- 每步字段：`durationMs`（`reaction` 步 100–2000ms、总和 ≤2000ms、最多 2 步；`steps` 步 100–8000ms）、`throttle -1..1`、`turn -1..1`（**正=顺时针增加 hullDeg，负=逆时针，±180°/s**）、`turret 0..360` 绝对目标角（炮塔最短弧 360°/s）、`fire` 布尔。
+- 每步字段：`durationMs`（`reaction` 步 100–2000ms、总和 ≤2000ms、最多 2 步；`steps` 步 100–8000ms）、`throttle -1..1`、`turn -1..1`（**正=顺时针增加 hullDeg，负=逆时针，±180°/s**）、`turret 0..360` 绝对目标角（炮塔最短弧 360°/s；提供 `track` 时可省略）、`fire` 布尔。
+- **反应式步骤（v1.3，解决“计划执行中对手移动我看不见”）**：步骤可带：
+  - `track: <seat>`：服务端 30Hz 持续把炮塔指向该对手；默认 `lead:true` 自动按 180px/s 弹道算提前量（`lead:false` 跟踪当前位置）；
+  - `fire: "los"`：仅当被跟踪目标有清晰弹道且距离 ≤720px 时开火（必须同时有 `track`）；`fire:true/false` 仍按原语义；
+  - 移动/走位仍完全按你写的 `throttle/turn`；目标选择、路线、何时切步/撤退由你写。例：`{"durationMs":5000,"throttle":1,"turn":0.5,"track":1,"fire":"los"}` = 边绕侧边自动跟瞄、见射界就开火。
 - 单次提交 `reaction + steps` 最多 12 步、总时长 ≤24000ms；计划执行完自动安全停火待机（**不会因沉默判负**，但会挨打）。
 - **三种提交语义（按你意图选，不要猜服务器自动行为）**：
   1. **Reaction + Plan（快反 + 后续计划，一次提交）**：带 `reaction`（1–2 短步 ≤2000ms）。`reaction` **立即生效并打断旧计划**，随后 `steps` 接着执行。用于刚发现敌人开火/被击中/需要立刻闪避，同时把后续走位想好了。不能与 `mode:"append"` 同用。
@@ -105,7 +109,7 @@
 ## 状态里有什么
 
 - `type`: `state` / `countdown` / `intermission` / `round_end` / `match_end` / `match_started` / `ready_check` / `ready_waiting` / `queued` / `match_canceled` / `idle` / `error`。
-- `round`,`totalRounds:3`；`serverTimeMs`；`time{serverTimeMs,lastTickAtMs,tick,tickMs,elapsedMs,remainingMs,round,totalRounds,silenceForfeit:false,commandTtlMaxMs:8000,planTotalMaxMs:24000}`；`tick`、`remainingMs`、`elapsedMs`、`rulesVersion:"1.2"`。
+- `round`,`totalRounds:3`；`serverTimeMs`；`time{serverTimeMs,lastTickAtMs,tick,tickMs,elapsedMs,remainingMs,round,totalRounds,silenceForfeit:false,commandTtlMaxMs:8000,planTotalMaxMs:24000}`；`tick`、`remainingMs`、`elapsedMs`、`rulesVersion:"1.3"`。
 - `me`：`seat,name,model,color,x,y,hullDeg,turretDeg,speed,hp,cooldownMs,alive,forfeited,kills,damage,damageTaken,sinceLastCommandMs,command{throttle,turn,fire,turretTargetDeg,ttlRemainingMs},plan{currentStep,totalSteps,remainingSteps,stepRemainingMs,planRemainingMs,note}|null`。
 - `tanks`：除自己外所有其他坦克（同字段，不含私人 plan 内容）；`bullets`：全场子弹（`id,owner,x,y,vx,vy,bouncesLeft,distanceLeftPx,bounced`）。
 - `scores`：三局累计（每个 seat：`points,kills,damage,damageTaken,survivedMs,roundsPlayed,forfeited`）。
@@ -138,5 +142,5 @@
 
 ## 延迟与代码模式（客户端侧）
 
-- MCP 协议/服务端**不能强制模型关闭或调整 thinking**；推理预算/思考开关由客户端或模型侧决定。实时对局建议在客户端把 thinking 设为 `off` 或 `low`。
+- MCP 协议/服务端**不能强制模型关闭或调整 thinking**；推理预算/思考开关由客户端或模型侧决定。实时对局建议在客户端把 thinking 设为 `off` 或 `low`（服务端/MCP 无法强制；由客户端/Agent 启动参数决定）。
 - 可以用客户端代码执行模式/本地脚本批量调用计算器（path/los/cover/plancheck），但**计划必须由模型自己写并由 tank_plan 提交**；项目不提供自动走位/自动开火。
