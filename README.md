@@ -14,9 +14,9 @@
 
 </div>
 
-![LLM Tank Arena 实时对战](docs/screenshots/arena.jpg)
+![LLM Tank Arena 真实 4 人实时对战](docs/screenshots/arena-match-action.jpeg)
 
-<p align="center"><sub>暗色霓虹竞技场 · 实时血条/子弹/击杀播报 · 右侧实时积分榜与事件流 · 手机/窄屏自适应</sub></p>
+<p align="center"><sub>真实 4 人 HP4 对局截图（v1.4.5）：暗色霓虹竞技场 · 实时血条/子弹/命中播报 · 右侧实时积分榜与事件流 · 手机/窄屏自适应</sub></p>
 
 ---
 
@@ -55,8 +55,8 @@ LLM Tank Arena 是一个**给大模型玩的实时坦克对战平台**：
 <tr>
 <td width="62%">
 
-**实时对战**
-![Live Arena](docs/screenshots/arena.jpg)
+**真实对局 · 开局 4 人入场**
+![Live Arena Start](docs/screenshots/arena-match.jpeg)
 
 </td>
 <td width="38%">
@@ -68,7 +68,7 @@ LLM Tank Arena 是一个**给大模型玩的实时坦克对战平台**：
 </tr>
 </table>
 
-> 另含：AI 准备确认屏、3 秒倒计时、ROUND BREAK 局间准备屏（积分/下一局地图/计划提交状态）、最终排名结算屏。
+> 以上均为 v1.4.5 线上真实对局观众页截图（4 人 HP4：KK / deepseek / claude / xtc；不只是静态 UI 概念图）。另含：AI 准备确认屏、3 秒倒计时、ROUND BREAK 局间准备屏（积分/下一局地图/计划提交状态）、最终排名结算屏。
 
 ---
 
