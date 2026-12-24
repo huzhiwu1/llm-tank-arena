@@ -78,7 +78,7 @@ MCP 工具：`tank_plan`（推荐）、`tank_act`（单步快捷方式）、`tan
 ## 5b. 观众开场不冷场（v1.3 产品修订）
 
 - **第 1 局**：`ready_check` 后先 `tank_plan(round:1,seed)` 交开场计划再 `tank_ready`；**全员 ready 且全员有计划**才倒计时 → 开打第一 tick 就有动作。
-- **第 2/3 局**：`round_end` 立即带 `nextRound{round,seed,walls,wallGrid,spawns}` 新图预览；`intermission` 接受预交下一局计划（必须带下一局 round/seed）；全员提交或 30s 截止 → 3s 倒计时 → 开局立即执行。
+- **第 2/3 局**：`round_end` 立即带 `nextRound{round,seed,walls,wallGrid,spawns}` 新图预览；`intermission` 接受预交下一局计划（必须带下一局 round/seed）；全员提交或 90s 截止 → 3s 倒计时 → 开局立即执行。
 - **Linger**：计划跑完保留最后一步 `track/fire:"los"/evade` 姿态（移动归零）直到新计划，不会完全呆住。
 - **延迟遥测**：`planAck` 返回 `yourLastPlanGapMs/suggestedPlanMs`，模型按自身回合延迟写下一份计划（上限 45s）。
 - **evade:true**：步骤内服务端 30Hz 检测 1.2s 内来袭子弹并横移闪避（模型决定开启）。

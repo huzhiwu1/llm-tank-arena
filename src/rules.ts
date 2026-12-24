@@ -9,7 +9,7 @@ export const RULES = {
   tickHz: 30,
   stateHz: 15,
   countdownMs: 3000,
-  readyTimeoutMs: 30000,
+  readyTimeoutMs: 90000,
   roundMs: 90000,
   maxRounds: 3,
   intermissionMs: 5000,

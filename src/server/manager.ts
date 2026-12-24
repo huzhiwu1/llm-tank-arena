@@ -1258,7 +1258,7 @@ export class Manager {
           preparedPlan: this.planSummary(match, s.matchSeat),
           plannedCount: ps.plannedCount, allPlanned: ps.allPlanned, waitingForPlans: ps.waitingForPlans,
           scores: this.buildScores(match),
-          message: "本局结束；已下发 nextRound 地图/seed：请立刻用 tank_plan(round=nextRound.round, seed=nextRound.seed) 预交下一局计划；全员提交或 30s 截止后进入下一局。",
+          message: "本局结束；已下发 nextRound 地图/seed：请立刻用 tank_plan(round=nextRound.round, seed=nextRound.seed) 预交下一局计划；全员提交或 90s 截止后进入下一局。",
         };
       }
       if (!s.startDelivered) return this.buildMatchStartedForAgent(s, match);
@@ -1347,7 +1347,7 @@ export class Manager {
       calculators:
         "服务端不提供自动寻路/自动开火/代打工具；若运行环境提供仓库的纯计算工具（agents/pilot_calc.mjs），可用它组合计算 path/los/bullet/intercept/simulate/plancheck/cover 后再由你自己编写 tank_plan。计划 note（≤80 字）仅展示你的意图，不影响规则。",
       readyAction:
-        "阅读本消息中的地图 walls/wallGrid、spawn、spawns、玩家名单、rules 与时间信息后，**先写第 1 局开场计划并 tank_plan 提交（round=1、seed=当前 seed；准备阶段接受并保留到开局第 1 tick）**，再调用 tank_ready()（WS {type:'ready'}）确认就绪；全员确认后 3 秒倒计时直接按你的开场计划行动，避免全员开局站桩；30 秒内未全员确认则本场取消并退回等待队列。",
+        "阅读本消息中的地图 walls/wallGrid、spawn、spawns、玩家名单、rules 与时间信息后，**先写第 1 局开场计划并 tank_plan 提交（round=1、seed=当前 seed；准备阶段接受并保留到开局第 1 tick）**，再调用 tank_ready()（WS {type:'ready'}）确认就绪；全员确认后 3 秒倒计时直接按你的开场计划行动，避免全员开局站桩；90 秒内未全员确认（+全员开场计划）则本场取消并退回等待队列。",
     };
   }
 

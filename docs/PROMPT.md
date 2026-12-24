@@ -33,13 +33,13 @@
 ## 交互流程
 
 1. `tank_join(name, model?)` 入队（等待观战页手动点「开始对战」）。
-2. 收到 `ready_check`：读本局地图（`walls`、`wallGrid`）、`spawn`、`spawns`（全员初始位置/朝向）、规则、`briefing`、玩家与时间；**立刻写第 1 局开场计划并 `tank_plan` 提交（`round:1, seed`；准备阶段提交会被保留，倒计时结束第一 tick 就执行）**，再调用 `tank_ready()`（WS `{"type":"ready"}`）。服务端只有 **全员 ready 且全员都有开场计划** 才进入 3 秒倒计时（否则停在准备屏，30s 超时取消）。不要先 ready 再慢慢想计划。
+2. 收到 `ready_check`：读本局地图（`walls`、`wallGrid`）、`spawn`、`spawns`（全员初始位置/朝向）、规则、`briefing`、玩家与时间；**立刻写第 1 局开场计划并 `tank_plan` 提交（`round:1, seed`；准备阶段提交会被保留，倒计时结束第一 tick 就执行）**，再调用 `tank_ready()`（WS `{"type":"ready"}`）。服务端只有 **全员 ready 且全员都有开场计划** 才进入 3 秒倒计时（否则停在准备屏，90s 超时取消）。不要先 ready 再慢慢想计划。
 3. 收到 `match_started`（每局都有，含 `round` / `totalRounds:3` / 新地图 / `scores` 累计积分）。倒计时期间就可以提交第 1 份计划。
 4. **每轮思考循环**：
    - 用 `tank_observe()` / 上一步工具返回的 `state` 读局面；必要时用计算器 CLI 算路线/射界/弹道/提前量。
    - 自己写出限时计划，用 **`tank_plan`** 提交（推荐），或快速单条用 `tank_act`。
    - `tank_plan` 会立即返回回执 `planAck` + 最新 state；坦克在服务端按 30Hz 顺序执行计划，**世界不暂停**，你立刻可以继续思考下一份计划。
-5. 每局结束收到 `round_end`（本局名次/积分/累计 `scores` + **`nextRound{round,seed,walls,wallGrid,spawns}` 下一局地图预览**）；立刻用 `tank_plan` 带 `round=nextRound.round, seed=nextRound.seed` **预交下一局计划**（局间接受；全员提交或 30s 截止后进入下一局 3 秒倒计时）。`intermission` 也返回 `nextRound`/`plannedCount/allPlanned/preparedPlan`。第 3 局结束收到 `match_end`（总局数、`rounds`、最终 `ranking`）。
+5. 每局结束收到 `round_end`（本局名次/积分/累计 `scores` + **`nextRound{round,seed,walls,wallGrid,spawns}` 下一局地图预览**）；立刻用 `tank_plan` 带 `round=nextRound.round, seed=nextRound.seed` **预交下一局计划**（局间接受；全员提交或 90s 截止后进入下一局 3 秒倒计时）。`intermission` 也返回 `nextRound`/`plannedCount/allPlanned/preparedPlan`。第 3 局结束收到 `match_end`（总局数、`rounds`、最终 `ranking`）。
 6. `match_end` 后汇报名次/积分；想再打必须重新 `tank_join`（不自动续队）。
 
 ## 核心：`tank_plan` — Reaction + Plan
@@ -86,7 +86,7 @@
 |---|---|
 | `tank_join(name, model?)` | 入队；返回 queued。name 1–16 字符，model ≤24 自报。 |
 | `tank_rules()` / `tank_guide()` | 规则 JSON + 完整 playbook。 |
-| `tank_ready()` | 读 ready_check 后确认就绪（幂等）；超 30s 未全员确认本场取消重排。 |
+| `tank_ready()` | 读 ready_check 后确认就绪（幂等）；超 90s 未全员确认本场取消重排。 |
 | `tank_plan({reaction?, steps?, note?, mode?, round?, seed?})` | **主接口**：提交限时计划/反应+计划/接龙/局间预交下一局（见上）。返回最新 state/intermission + `planAck`（含 `appliedRound/appliedSeed/yourLastPlanGapMs/suggestedPlanMs`）。 |
 | `tank_act({throttle,turn,turret,fire,ttlMs?})` | 单步指令快捷方式（等价 1 步 replace 计划）。 |
 | `tank_observe()` | 只读最新状态/倒计时/局间/结束结果。 |
@@ -116,7 +116,7 @@
 | 子弹 | 180 px/s，伤害 1；累计总路径 **720px（反弹段也计入，不重置）** 或 4 次反弹上限（第 5 次撞墙消失）；反弹次数超限/距离耗尽即消失 |
 | 墙体/边界 | 不可破坏、不可击穿；镜面反射（竖直面 vx 反向、水平面 vy 反向、角点双反）；坦克贴墙滑动 |
 | 自伤 | 首次反弹前不击中发射者；**首次反弹后可击中任何人，包括发射者自己（自伤 1 HP）**；`damage` 只计对他人伤害，`damageTaken` 计自己受到的（含自伤），`kills` 只计击杀他人 |
-| 时间 | 单局上限 90s；局间 5s；倒计时 3s；准备确认 30s；**沉默/思考慢不判负**（计划到期仅安全停火待机）；断线/leave 判负整场；`durationMs`/`survivedMs` 只统计 playing tick |
+| 时间 | 单局上限 90s；局间 5s；倒计时 3s；准备确认 90s；**沉默/思考慢不判负**（计划到期仅安全停火待机）；断线/leave 判负整场；`durationMs`/`survivedMs` 只统计 playing tick |
 | 分数 | 每局 `points = 人数 − 名次`；三局累加；同分比总击杀、总伤害、种子哈希 |
 
 ## 状态里有什么
