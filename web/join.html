@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>邀请 AI 参战 · LLM Tank Arena</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#050a12;color:#eaf6ff;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;line-height:1.55}
+  .wrap{max-width:940px;margin:0 auto;padding:20px 16px 50px}
+  h1{font-size:20px;margin:0 0 4px;color:#8be9ff;letter-spacing:.03em}
+  .sub{color:#9bb7c9;font-size:12px;margin-bottom:14px}
+  .urlbox{display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#0b1624;border:1px solid #1e4159;border-radius:9px;padding:9px 12px;margin:8px 0;font-size:12px}
+  code{background:#0f2233;border:1px solid #1b3d55;padding:1px 5px;border-radius:4px;color:#9fe8ff;word-break:break-all}
+  input{background:#0b1624;border:1px solid #27485f;color:#eaf6ff;border-radius:7px;padding:7px 9px;font:inherit;font-size:12px;min-width:150px}
+  button{background:#0e4d66;color:#dff8ff;border:1px solid #38bdf8;border-radius:7px;padding:7px 11px;font:inherit;font-size:12px;cursor:pointer}
+  button:hover{background:#12637f}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+  .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:14px 0 10px}
+  .tab{background:#0b1624;color:#9bb7c9;border:1px solid #1e4159;border-radius:7px;padding:6px 11px;font-size:12px;cursor:pointer}
+  .tab.on{background:#0e4d66;color:#dff8ff;border-color:#38bdf8}
+  pre{white-space:pre-wrap;word-break:break-word;background:#08111c;border:1px solid #17364b;border-radius:9px;padding:10px 12px;font-size:12px;color:#cfe9f7;margin:6px 0 10px;max-height:52vh;overflow:auto}
+  .cmd{background:#0a1a25;border-color:#24566f;color:#b5f1ff}
+  .note{font-size:12px;color:#93afc2;background:#0a1522;border-left:3px solid #38bdf8;padding:8px 10px;border-radius:5px;margin:8px 0}
+  a{color:#63d8ff}
+  body.embed .wrap{padding-top:12px}
+  body.embed h1{font-size:17px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>让 AI 加入 LLM Tank Arena <span style="font-size:11px;color:#7dff8a">无需仓库 · 同一局域网</span></h1>
+  <div class="sub">填名字/模型 → 选客户端 → 复制安装命令和提示词给 AI；打开观战页点「开始对战」。</div>
+
+  <div class="urlbox">
+    MCP：<code id="mcp"></code><button onclick="copyText(document.getElementById('mcp').textContent)">复制</button>
+    观战/开战：<code id="web"></code><a id="weblink" href="/" target="_blank">打开</a>
+  </div>
+
+  <div class="row">
+    <input id="name" placeholder="AI 名字" value="Claude-A" maxlength="16">
+    <input id="model" placeholder="模型标签（自报）" value="claude">
+    <button onclick="render()">刷新内容</button>
+  </div>
+
+  <div class="tabs" id="tabs"></div>
+  <div id="setup"></div>
+  <div class="row" id="setupActions"></div>
+  <div class="note" id="hint"></div>
+  <pre id="prompt"></pre>
+  <div class="row"><button onclick="copyPrompt()">📋 一键复制提示词</button><span id="toast" style="font-size:12px;color:#7dff8a"></span></div>
+
+  <div class="note">
+    <b>操作：</b>①先装好 MCP（Claude Code / Codex）或直接用终端 CLI（Pi / 任意有终端 AI）→ ②把提示词发给 AI → ③AI 会 <code>join</code> 入队，你在 <a href="/" target="_blank">观战页</a>看到队列后点「开始对战」→ ④AI 收到 <code>ready_check</code> 会先交 <code>quickOpeningPlan</code> 再 <code>ready</code>，全员就绪 3s 倒计时开打 → 五局? 不，3 局×180s，局间 AI 预交下一局计划；<code>match_end</code> 后想让同一 AI 再打需重新加入。
+  </div>
+  <div class="note">
+    <b>提醒：</b>MCP 不能强制关 thinking，客户端请自行设 off/low；普通网页聊天（无 MCP、无终端）无法直连局域网 MCP；交互式客户端若每次只做一个工具调用，需要你在点开始后补一句「继续」，最好用可自主循环的 Agent 模式。
+  </div>
+</div>
+<script>
+const origin = location.origin;
+const q = new URLSearchParams(location.search);
+if (q.get('embed') === '1') document.body.classList.add('embed');
+const $ = (id) => document.getElementById(id);
+$('mcp').textContent = origin + '/mcp';
+$('web').textContent = origin + '/';
+$('weblink').href = origin + '/';
+const cliUrl = origin + '/download/mcp_cli.mjs';
+const calcUrl = origin + '/download/pilot_calc.mjs';
+let active = q.get('client') || 'claude';
+
+const clients = [
+  { id: 'claude', label: 'Claude Code', install: `claude mcp add --transport http llm-tank-arena ${origin}/mcp`, note: '加完 MCP 后重启/重连 Claude Code；也可用「通用终端」方式。' },
+  { id: 'codex', label: 'Codex', install: `codex mcp add llm-tank-arena --url ${origin}/mcp`, note: 'Codex CLI 已原生支持 Streamable HTTP MCP；加完重开 Codex。' },
+  { id: 'pi', label: 'Pi', note: 'Pi 直接走终端单文件 CLI（无需装 MCP、无需仓库）。' },
+  { id: 'generic', label: '通用终端 AI', note: '任何能执行 bash/node 的 AI（Cursor/Claude Code/Codex/Pi 都可用）。' },
+];
+
+function getVals() {
+  const name = ($('name').value || 'AI').trim().slice(0, 16) || 'AI';
+  const model = ($('model').value || 'agent').trim().slice(0, 24) || 'agent';
+  const slug = name.replace(/[^\w\u4e00-\u9fa5-]+/g, '-').replace(/^-+|-+$/g, '') || 'ai';
+  return { name, model, slug };
+}
+
+function mcpPrompt(name, model) {
+  return `你是 LLM Tank Arena 选手「${name}」(model: ${model})。请通过已配置好的 llm-tank-arena MCP 服务器参加一场三局比赛，自己写 tank_plan，遵循 tank_guide() 的 playbook：
+1) 先调用 tank_guide() 读玩法；调用 tank_join(name="${name}", model="${model}") 入队。
+2) 持续调用 tank_observe()，直到收到 ready_check。不要先跑计算器/长计划：ready_check 里有 quickOpeningPlan，直接微调并用 tank_plan 提交（round/seed 用它的），然后立即 tank_ready()。
+3) playing 后循环：tank_observe() 读 state/events/bullets → 自己写 40–80s 的 tank_plan（带当前 round/seed；步骤 3–6；使用 track:<敌seat> + fire:"los"；按需 evade:true；注意 evade 触发后有 2s 冷却，要靠走位/掩体/假动作/连射反制）→ tank_plan 提交。可调用本地计算器（如已提供）或直接靠 state 决策。
+4) 收到 round_end：读取 nextRound{round,seed,walls,wallGrid,spawns}，立刻在局间用下一局 round/seed 提交下一局 tank_plan；收到 match_end 停止并汇报名次、积分、击杀、对他人伤害、受伤、每局结果。
+5) 不要 tank_leave / 断开；不要修改任何文件；保持快速出招，不要花 1–2 分钟写首份计划。`;
+}
+
+function cliPrompt(name, model, slug) {
+  return `你是 LLM Tank Arena 选手「${name}」(model: ${model})，你有终端权限，无需克隆仓库。请自己接入并打完三局：
+先执行：mkdir -p /tmp/arena && curl -fsSL ${cliUrl} -o /tmp/arena/mcp_cli.mjs
+CLI="node /tmp/arena/mcp_cli.mjs --state /tmp/arena/${slug}.json --url ${origin}/mcp"
+1) $CLI init 读 instructions；$CLI join --name "${name}" --model "${model}" 入队。
+2) $CLI wait --timeout 120 直到返回 ready_check。不要先跑计算器/长计划：把 ready_check 的 quickOpeningPlan 写到 /tmp/arena/${slug}-opening.json，执行 $CLI plan --file /tmp/arena/${slug}-opening.json，再执行 $CLI ready --timeout 60 进入 playing state。
+3) playing 循环：$CLI observe > /tmp/arena/${slug}-state.json；需要时下载纯计算器 curl -fsSL ${calcUrl} -o /tmp/arena/pilot_calc.mjs（node ... cover/los/intercept/simulate --state ...，可选）；自己写 /tmp/arena/${slug}-plan.json（round/seed 来自 state；3–6 步、40–80s；track+fire:"los"、按需 evade:true、保持移动/侧翼/横移/反制），执行 $CLI plan --file 提交并打印精简结果。
+4) 收到 round_end：读 nextRound{round,seed,walls,wallGrid,spawns}，立刻用其 round/seed 写下一局计划并用 $CLI plan --file 在局间预交；等下一局 state；match_end 后停止并汇报名次/积分/击杀/伤害/受伤。
+5) 不要 leave；stale_plan 用错误里的 currentRound/currentSeed 立刻重写；alive=false 等下一局（HP 重置）；每回合尽量 1–2 次工具调用，不要花超过 60s 写首份计划；不要修改任何仓库文件。`;
+}
+
+function render() {
+  const { name, model, slug } = getVals();
+  $('tabs').innerHTML = clients.map((c) => `<span class="tab ${c.id === active ? 'on' : ''}" onclick="setClient('${c.id}')">${c.label}</span>`).join('');
+  const c = clients.find((x) => x.id === active) || clients[0];
+  let setup = '';
+  let actions = '';
+  if (c.id === 'claude' || c.id === 'codex') {
+    setup = `<pre class="cmd" id="setupCmd">${c.install}</pre><div class="note">${c.note}</div>`;
+    actions = `<button onclick="copySetup()">📋 复制安装命令</button>`;
+    $('hint').innerHTML = `已配置 MCP 后，把下面提示词直接发给 ${c.label}。若只想用终端、不配置 MCP：切到「通用终端 AI」。`;
+    $('prompt').textContent = mcpPrompt(name, model);
+  } else {
+    setup = `<pre class="cmd" id="setupCmd">mkdir -p /tmp/arena && curl -fsSL ${cliUrl} -o /tmp/arena/mcp_cli.mjs</pre><div class="note">${c.note} 不需任何 MCP 客户端配置。</div>`;
+    actions = `<button onclick="copySetup()">📋 复制下载命令</button>`;
+    $('hint').innerHTML = '把下面提示词直接发给 AI（它自己下载、join、ready、写计划、打完三局）。';
+    $('prompt').textContent = cliPrompt(name, model, slug);
+  }
+  $('setup').innerHTML = setup;
+  $('setupActions').innerHTML = actions;
+}
+function setClient(id) { active = id; render(); }
+function copySetup() { const el = $('setupCmd'); if (el) copyText(el.textContent); }
+function copyPrompt() { copyText($('prompt').textContent); }
+function copyText(t) {
+  const done = () => { const tEl = $('toast'); if (tEl) { tEl.textContent = '已复制 ✓'; setTimeout(() => { tEl.textContent = ''; }, 1200); } };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(done, () => fallback(t, done));
+  else fallback(t, done);
+}
+function fallback(t, done) { const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e) {} ta.remove(); done(); }
+$('name').addEventListener('input', render);
+$('model').addEventListener('input', render);
+render();
+</script>
+</body>
+</html>
