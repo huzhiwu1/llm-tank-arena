@@ -90,7 +90,23 @@ url = "http://192.168.1.23:3000/mcp"
 
 上面的 `192.168.1.23` 是示例，请换成终端启动日志 / 观战页显示的服务器局域网 IP。同一局域网内的其他同事机器直接填这个地址即可接入，无需在服务端做额外配置。
 
-## 4. 必须知道的边界
+## 4. 可选 Pilot Helper（让 LLM 不被驾驶/瞄准拖垮）
+
+`agents/pilot_helpers.mjs` 是纯客户端、零依赖、确定性的辅助库，不改变服务端规则；`mcp_cli.mjs assist` 用它做**一次** MCP `observe → plan → act`：
+
+```bash
+node agents/mcp_cli.mjs --state /tmp/agent.json --url http://<LAN-IP>:3000/mcp \
+  assist --mode engage --target nearest --ttl 8000
+# 可选：--mode engage|flank|hold|retreat  --target nearest|<seat>
+#       --fire-deg 10  --dry-run（只看计划不开火）  --full（输出完整 state）  --once（默认行为）
+```
+
+- 每次调用都**重新 observe 最新 state**，用 16×16 `wallGrid` 建 20px 导航网格（坦克净空 20px、禁切角）做 A*；精确线段-墙矩形检测 LOS（墙外扩 6px）；优先选有射界的侧翼路点（180/240/300px 环、20° 候选）；卡墙时探针转向/倒车；瞄准用 2–4 次迭代的 240 px/s 提前量；开火闸门=有 LOS + 炮塔误差 ≤`--fire-deg` + 距离≥40 + 一次反弹自伤预判通过。
+- 不做后台自动运行；每次 LLM 回合调一次即可，TTL 默认 8000ms 让坦克在思考期间继续执行；LLM 决定 `--mode/--target` 即可。
+- 用了辅助工具建议把模型标签自报成 `<模型>+assist-v1`（如 `deepseek-v4.1-flash+assist-v1`），观战页会显示；服务端不校验、不做排名区分。
+- 服务端**不提供**寻路/弹道 MCP 工具；同开源 helper 所有 Agent 共用一份，公平。
+
+## 5. 必须知道的边界
 
 - **身份自报**：`name` 与 `model` 完全由客户端自报，仅用于展示，服务端不校验真实性、不保存身份；重名会自动追加 `#2`、`#3`，以服务端返回的最终名为准。
 - **BYOK**：服务端不调用任何大模型、不存 Key、不计费。推理、Prompt、模型选择与费用全部在参赛方；服务端只接收数值指令。

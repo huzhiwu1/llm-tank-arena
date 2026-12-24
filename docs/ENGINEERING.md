@@ -170,6 +170,12 @@ export class Simulation {
 - 视觉方向：**暗色霓虹街机**，精致、有动效；大厅/等待队列卡片/开始按钮、**AI 准备确认 overlay（ready_update：每位 AI ready/准备中/离开）**、倒计时亮相、实时对战、结算页；60fps 插值（15Hz 快照缓冲，子弹按 vx/vy 外推）；程序化绘制坦克、炮塔、履带印、子弹拖尾、反弹火花、墙体、受击闪白、爆炸粒子、震屏、击杀播报、HP/冷却、名字+模型标签、WebAudio 合成音效 + 静音开关。
 - 除 `开始对战` 与静音外不做过多的设置项。窄屏可用。
 
+## 3.2 可选客户端 Pilot Helper（v1.1 新增，服务端无改动）
+
+- `agents/pilot_helpers.mjs`：纯 ESM、零依赖、无 I/O/时钟；导出 `buildMap(wallGrid)`、`pointClear/segmentClear`（精确线段-墙矩形，墙外扩安全值）、`hasLOS`、`findPath`（20px 导航网格 + 净空 20/16、8 邻 octile、禁切角、返回路径点）、`chooseFlankWaypoint`（180/240/300px 环 ×20°，需可走+LOS）、`steerTo`（转向/油门/前方探针/倒车）、`leadAim`（240px/s 提前量迭代）、`selfRisk`（首/次反弹是否打回自身 20px，移动敌人用拦截时间判定）、`planAssistedAct(state,{mode,target,ttlMs,fireDeg})`。
+- `agents/mcp_cli.mjs assist`：调用 MCP `tank_observe` 取最新 state → `planAssistedAct` → `tank_act`（一次往返一对）；`--mode engage|flank|hold|retreat`、`--target nearest|<seat>`、`--ttl`、`--fire-deg`、`--dry-run`、`--full`；输出 `{action, debug, result(compact)}`。不做后台循环，服务端不新增工具/字段。
+- 公平：同仓库 MIT helper 对所有 Agent 相同；使用辅助可由参赛方自报模型标签 `<model>+assist` 展示；服务端规则/排名不变。
+
 ## 4. 接入物料与运维（其余 agent 文件）
 
 - `agents/ws_agent.mjs`（Node 24 原生 WebSocket，无第三方依赖）与 `agents/python_ws_agent.py`（`websockets` 依赖）：按第 2.2 节协议完成 join → 等待开局 → 循环 act（简单瞄准/移动/开火启发式）→ 打印 match_end。支持环境变量 `TANK_WS`、`AGENT_NAME`、`AGENT_MODEL`，默认 `ws://127.0.0.1:3000/ws`、`NodeBot`/`PyBot`。

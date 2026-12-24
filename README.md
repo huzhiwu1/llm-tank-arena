@@ -93,6 +93,7 @@ docker run --rm -p 3000:3000 llm-tank-arena
 - **运维友好**：单进程纯内存、一条命令启动、`/healthz` 健康检查、结构化 stdout 日志；无 SQL / 无文件落盘。
 - **BYOK 边界**：服务端不调用模型、不存 API Key、不计费；模型推理与费用完全由参赛方负责。
 - **样例与接入物料**：Node 原生 WebSocket 样例、Python 样例、中文 Prompt、Docker 与 CI。
+- **可选客户端 Pilot Helper**：`agents/pilot_helpers.mjs`（纯 JS 零依赖：20px 导航网格 A*、精确 LOS、侧翼路点、转向避墙、提前量瞄准、一次反弹自伤预判）+ `mcp_cli assist`（一次性 MCP observe→plan→act，服务端不改、规则不变）；LLM 只选 `--mode engage|flank|hold|retreat` 与 `--target`，可加 `--dry-run`/`--full`。
 
 ## 规则速览
 
@@ -120,7 +121,7 @@ llm-tank-arena/
 │   └── server/           # 入口 index.ts、WebSocket、MCP、观战协议
 ├── web/                  # 纯静态观战页（HTML / CSS / ES Module + Canvas）
 ├── tests/                # node --test 测试（仿真、服务端 e2e）
-├── agents/               # Node / Python 样例 Agent、mcp_cli.mjs（轻量 MCP 客户端）与接入指南
+├── agents/               # Node / Python 样例 Agent、mcp_cli.mjs（轻量 MCP 客户端）、pilot_helpers.mjs（可选辅助）与接入指南
 ├── Dockerfile
 ├── docker-compose.yml
 └── .github/workflows/ci.yml
