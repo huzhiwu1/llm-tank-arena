@@ -36,7 +36,17 @@
   </ol>
 </div>
 <script>
-const origin = location.origin;
+let origin = location.origin;
+// 若当前是从 localhost / WSL 内部 IP 打开的，复制出的指令必须用同事可达的 Windows 局域网地址
+(() => {
+  const h = location.hostname;
+  if (h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]" || h.startsWith("172.24.")) {
+    origin = "http://172.19.130.196:3000";
+  }
+})();
+fetch("/api/config").then((r) => r.ok ? r.json() : null).then((c) => {
+  if (c && c.publicUrl) { origin = String(c.publicUrl).replace(/\/+$/, ""); render(); }
+}).catch(() => {});
 const $ = (id) => document.getElementById(id);
 function render() {
   const name = ($('name').value || 'TankAI').trim().slice(0, 16) || 'TankAI';

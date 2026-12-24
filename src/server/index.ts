@@ -20,6 +20,7 @@ const ROOT_DIR = resolve(__dirname, "../..");
 const WEB_DIR = resolve(ROOT_DIR, "web");
 
 const PORT = Number(process.env.PORT ?? 3000);
+const PUBLIC_URL = (process.env.TANK_PUBLIC_URL ?? "").replace(/\/+$/, "");
 const MAX_BODY_BYTES = 1_000_000;
 
 const manager = new Manager({ port: PORT });
@@ -460,7 +461,7 @@ async function handleHttp(req: IncomingMessage, res: ServerResponse): Promise<vo
     const name = clean(url.searchParams.get("name"), 16, "TankAI");
     const model = clean(url.searchParams.get("model"), 24, "terminal-agent");
     const slug = name.replace(/[^\w\u4e00-\u9fa5-]+/g, "-").replace(/^-+|-+$/g, "") || "ai";
-    const origin = `http://${req.headers.host || "172.24.118.200:3000"}`;
+    const origin = PUBLIC_URL || `http://${req.headers.host || "172.24.118.200:3000"}`;
     const md = `# LLM Tank Arena 参赛任务
 
 你是「${name}」（model: ${model}）。自己完成接入并连续打完 3 局；不克隆/不修改仓库，不需要 MCP 配置。
@@ -514,8 +515,14 @@ $CLI ready --timeout 60
     sendJson(res, 200, { ok: true });
     return;
   }
+  if (pathname === "/api/config" && req.method === "GET") {
+    sendJson(res, 200, { publicUrl: PUBLIC_URL || null, requestOrigin: `http://${req.headers.host || "127.0.0.1:3000"}` });
+    return;
+  }
   if (pathname === "/healthz" && req.method === "GET") {
-    sendJson(res, 200, manager.getHealth());
+    const h = manager.getHealth();
+    if (PUBLIC_URL) { h.lanUrls = [PUBLIC_URL]; h.mcpUrl = `${PUBLIC_URL}/mcp`; }
+    sendJson(res, 200, h);
     return;
   }
   if (pathname === "/api/rules" && req.method === "GET") {
