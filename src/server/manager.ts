@@ -1429,6 +1429,7 @@ export class Manager {
       ruleFires: plan.ruleFires,
       untilTriggered: plan.untilTriggered,
       stuckTicks: plan.stuckTicks,
+      expiringSoon: plan.overlay ? false : Math.round(rem * TICK_MS) <= 5000,
     };
   }
 
@@ -1830,7 +1831,7 @@ export class Manager {
         seed: match.seed,
         note: "quick opener ~30s (submit as-is/adapt, then ready; refine during play)",
         steps: [
-          { durationMs: 2500, throttle: 1, turn: 0, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los" },
+          { durationMs: 2500, throttle: 0.75, turn: 0.55, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los" },
           { durationMs: 7500, throttle: 0.45, turn: 0.55, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
           { durationMs: 7500, throttle: 0.45, turn: -0.55, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
           { durationMs: 8000, throttle: 0.35, turn: 0.45, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },

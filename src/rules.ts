@@ -46,7 +46,7 @@ export const RULES = {
     untilTimeoutDefaultMs: 10000,
     waypointTolPx: 24,
     orbitRadiusPx: 280,
-    stuckTicks: 45,
+    stuckTicks: 18,
   },
   plan: {
     maxSteps: 24,

@@ -151,12 +151,13 @@ export function actionSteer(action: StrategyAction, ctx: StrategyCtx): { throttl
     const rad = (me.hullDeg * Math.PI) / 180;
     const px = me.x + Math.cos(rad) * 38, py = me.y + Math.sin(rad) * 38;
     if (!pointSafe(ctx.walls, px, py, RULES.tank.radius + 2)) {
-      let turn = st.turn;
-      for (const off of [45, -45, 90, -90]) {
+      for (const off of [45, -45, 90, -90, 135, -135]) {
         const a = ((me.hullDeg + off) * Math.PI) / 180;
-        if (pointSafe(ctx.walls, me.x + Math.cos(a) * 36, me.y + Math.sin(a) * 36, RULES.tank.radius + 2)) { turn = Math.max(-1, Math.min(1, off / 45)); break; }
+        if (pointSafe(ctx.walls, me.x + Math.cos(a) * 34, me.y + Math.sin(a) * 34, RULES.tank.radius + 3)) {
+          return { throttle: Math.abs(off) > 90 ? -0.45 : 0.55, turn: Math.max(-1, Math.min(1, off / 55)), done: false };
+        }
       }
-      return { throttle: -0.4, turn, done: false };
+      return { throttle: -0.5, turn: 1, done: false };
     }
     return { ...st, done: false };
   }
