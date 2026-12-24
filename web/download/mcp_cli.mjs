@@ -377,7 +377,6 @@ async function main() {
         await new Promise((r) => setTimeout(r, intervalMs));
       }
       console.log(JSON.stringify(lastMsg ?? { type: "timeout", message: "wait timed out before any response" }));
-      console.error(`[mcp_cli] wait --until ${until} timed out after ${timeoutMs}ms; printed last observe instead`);
       process.exitCode = 124;
       return;
     }

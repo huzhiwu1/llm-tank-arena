@@ -52,7 +52,7 @@ interface PlanStep {
   turn: number;
   turret: number;
   fire: boolean | "los";
-  trackSeat?: number;
+  trackSeat?: number | "attacker" | "nearest";
   lead?: boolean;
   evade?: boolean;
   action?: StrategyAction;
@@ -130,6 +130,7 @@ interface ActiveMatch {
   planLatencyMs: Map<number, number[]>;
   hitTickBySeat: Map<number, number>;
   audit: Map<number, Record<string, number>>;
+  lastAttackerBySeat: Map<number, number>;
   lastShotsFired: number[];
   roundStartedAt: number;
   startedAt: number;
@@ -552,10 +553,14 @@ export class Manager {
       action = ar.action;
     }
     const hasTrack = o.track !== undefined;
-    let trackSeat: number | undefined;
+    let trackSeat: number | "attacker" | "nearest" | undefined;
     if (hasTrack) {
-      if (typeof o.track !== "number" || !Number.isInteger(o.track) || o.track < 0) return { ok: false, code: "invalid_plan", error: `${label}.track 必须是 seat 整数` };
-      trackSeat = o.track;
+      if (typeof o.track === "number") {
+        if (!Number.isInteger(o.track) || o.track < 0) return { ok: false, code: "invalid_plan", error: `${label}.track 必须是 seat 整数或 'attacker'|'nearest'` };
+        trackSeat = o.track;
+      } else if (o.track === "attacker" || o.track === "nearest") {
+        trackSeat = o.track;
+      } else return { ok: false, code: "invalid_plan", error: `${label}.track 必须是 seat 整数或 'attacker'|'nearest'` };
     }
     let turret = 0;
     if (o.turret !== undefined) {
@@ -861,7 +866,7 @@ export class Manager {
       round: 1, totalRounds: RULES.maxRounds, phase: "preparing",
       readySeats: new Set(), readyDeadlineAt: Date.now() + RULES.readyTimeoutMs,
       countdownEndsAt: 0, intermissionEndsAt: 0, intermissionMinEndsAt: 0, intermissionDeadline: 0, lastIntermissionBroadcastAt: 0,
-      lingers: new Map(), evadeReadyAt: new Map(), coverageTicks: new Map(), activeCoverageTicks: new Map(), lingerCoverageTicks: new Map(), playingTicks: 0, planLatencyMs: new Map(), hitTickBySeat: new Map(), audit: new Map(players.map((p) => [p.seat, { hitsDealt: 0, hitsTaken: 0, selfHits: 0, shotsFired: 0, ruleFires: 0, untilTriggered: 0, stepsExecuted: 0, losBlockedMs: 0, planExpired: 0 }])), lastShotsFired: new Array(players.length).fill(0), roundStartedAt: Date.now(),
+      lingers: new Map(), evadeReadyAt: new Map(), coverageTicks: new Map(), activeCoverageTicks: new Map(), lingerCoverageTicks: new Map(), playingTicks: 0, planLatencyMs: new Map(), hitTickBySeat: new Map(), audit: new Map(players.map((p) => [p.seat, { hitsDealt: 0, hitsTaken: 0, selfHits: 0, shotsFired: 0, ruleFires: 0, untilTriggered: 0, stepsExecuted: 0, losBlockedMs: 0, planExpired: 0 }])), lastAttackerBySeat: new Map(), lastShotsFired: new Array(players.length).fill(0), roundStartedAt: Date.now(),
       startedAt: Date.now(), lastTickAt: Date.now(),
       events: [], nextEventSeq: 1, ended: false, plans: new Map(), totals,
       forfeitedSeats: new Set(), roundResults: [], playingDurationMs: 0,
@@ -1087,7 +1092,7 @@ export class Manager {
     let bearing = me.command?.turretTargetDeg ?? me.turretDeg;
     let visible = false;
     let target: TankState | undefined;
-    if (step.trackSeat !== undefined) {
+    if (typeof step.trackSeat === "number") {
       target = s.tanks.find((t) => t.seat === step.trackSeat);
       if (target && target.alive && !target.forfeited) {
         let ax = target.x, ay = target.y;
@@ -1161,7 +1166,7 @@ export class Manager {
     if (last && this.hasReactiveFields(last)) {
       match.lingers.set(seat, {
         durationMs: 1000, throttle: 0, turn: 0, turret: last.turret, fire: last.fire === "los" ? "los" : false,
-        ...(last.trackSeat !== undefined ? { trackSeat: last.trackSeat, lead: last.lead } : {}),
+        ...(typeof last.trackSeat === "number" ? { trackSeat: last.trackSeat, lead: last.lead } : {}),
         ...(last.evade ? { evade: true } : {}),
         ...(last.avoidSelfHit ? { avoidSelfHit: true } : {}),
       });
@@ -1188,11 +1193,29 @@ export class Manager {
     return true;
   }
 
+  private resolveTrackSeat(match: ActiveMatch, seat: number, track: PlanStep["trackSeat"], snap: SimSnapshot): number | undefined {
+    if (typeof track === "number") return track;
+    if (track === "attacker") {
+      const a = match.lastAttackerBySeat.get(seat);
+      const ta = a !== undefined ? snap.tanks.find((t) => t.seat === a && t.alive && !t.forfeited) : undefined;
+      if (ta) return ta.seat;
+    }
+    const me = snap.tanks.find((t) => t.seat === seat);
+    if (!me) return undefined;
+    let best: TankState | undefined, bd = Infinity;
+    for (const t of snap.tanks) {
+      if (t.seat === seat || !t.alive || t.forfeited) continue;
+      const d = Math.hypot(t.x - me.x, t.y - me.y);
+      if (d < bd) { bd = d; best = t; }
+    }
+    return best?.seat;
+  }
+
   private computeAim(step: PlanStep, me: TankState, snap: SimSnapshot, walls: Wall[]): { bearing: number; visible: boolean; hasTarget: boolean } {
     let bearing = me.command?.turretTargetDeg ?? me.turretDeg;
     let visible = false;
     let hasTarget = false;
-    if (step.trackSeat !== undefined) {
+    if (typeof step.trackSeat === "number") {
       const target = snap.tanks.find((t) => t.seat === step.trackSeat);
       if (target && target.alive && !target.forfeited) {
         hasTarget = true;
@@ -1261,7 +1284,9 @@ export class Manager {
         }
       }
     }
-    const aim = this.computeAim(step, me, snap, walls);
+    const resolvedTrack = this.resolveTrackSeat(match, seat, step.trackSeat, snap);
+    const stepForAim: PlanStep = typeof step.trackSeat === "string" ? { ...step, trackSeat: resolvedTrack } : step;
+    const aim = this.computeAim(stepForAim, me, snap, walls);
     let fire: boolean | "los" = step.fire;
     if (fire === "los") {
       fire = aim.visible;
@@ -1285,7 +1310,7 @@ export class Manager {
     const walls = match.sim.walls;
     const targetSeatForNoLos = (rule: PlanRule): number | undefined => {
       if (rule.noLoseSeat !== undefined) return rule.noLoseSeat;
-      if (step.trackSeat !== undefined) return step.trackSeat;
+      if (step.trackSeat !== undefined) return this.resolveTrackSeat(match, seat, step.trackSeat, snap);
       let best: TankState | undefined; let bd = Infinity;
       for (const t of snap.tanks) if (t.seat !== seat && t.alive && !t.forfeited) { const d = Math.hypot(t.x - me.x, t.y - me.y); if (d < bd) { bd = d; best = t; } }
       return best?.seat;
@@ -1413,7 +1438,7 @@ export class Manager {
           // Linger：计划到期后不要变木头，保留最后一步的跟瞄/见射界开火/闪避姿态（移动归零）
           match.lingers.set(seat, {
             durationMs: 1000, throttle: 0, turn: 0, turret: last.turret, fire: last.fire,
-            ...(last.trackSeat !== undefined ? { trackSeat: last.trackSeat, lead: last.lead } : {}),
+            ...(typeof last.trackSeat === "number" ? { trackSeat: last.trackSeat, lead: last.lead } : {}),
             ...(last.evade ? { evade: true } : {}),
             ...(last.avoidSelfHit ? { avoidSelfHit: true } : {}),
           });
@@ -1941,7 +1966,7 @@ export class Manager {
       const raw = { ...(ev as unknown as Record<string, unknown>) };
       if (ev.type === "hit") {
         if (ev.target === ev.by) { raw.selfHit = true; this.auditAdd(match, ev.target, "selfHits"); this.auditAdd(match, ev.target, "hitsTaken"); }
-        else { this.auditAdd(match, ev.by, "hitsDealt"); this.auditAdd(match, ev.target, "hitsTaken"); }
+        else { this.auditAdd(match, ev.by, "hitsDealt"); this.auditAdd(match, ev.target, "hitsTaken"); match.lastAttackerBySeat.set(ev.target, ev.by); }
         match.hitTickBySeat.set(ev.target, match.sim.tick);
       }
       match.events.push({ ...raw, seq: match.nextEventSeq++ } as SeqEvent);

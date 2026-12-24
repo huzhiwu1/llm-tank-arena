@@ -17,7 +17,7 @@ export const RULES = {
   minPlayers: 2,
   tank: {
     radius: 16,
-    hp: (() => { const n = Number(process.env.TANK_HP ?? 3); return Number.isFinite(n) && n >= 1 && n <= 20 ? Math.round(n) : 3; })(),
+    hp: (() => { const n = Number(process.env.TANK_HP ?? 4); return Number.isFinite(n) && n >= 1 && n <= 20 ? Math.round(n) : 3; })(),
     speedFwd: 150,
     speedBack: 90,
     accel: 300,

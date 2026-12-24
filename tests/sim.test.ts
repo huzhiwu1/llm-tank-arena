@@ -662,7 +662,7 @@ test("firing: fire cooldown, constant bullet speed per tick, self-hit ignored pr
   assert.equal(b.distanceLeftPx, RULES.bullet.maxDistancePx - stepPx);
   assert.equal(b.bounced, false);
   assert.equal(snap.tanks[0].cooldownMs, RULES.tank.fireCooldownMs);
-  assert.equal(snap.tanks[0].hp, 3); // self-hit ignored before first bounce
+  assert.equal(snap.tanks[0].hp, RULES.tank.hp); // self-hit ignored before first bounce
 
   let prevX = b.x;
   for (let i = 0; i < cdTicks - 1; i++) {
@@ -673,7 +673,7 @@ test("firing: fire cooldown, constant bullet speed per tick, self-hit ignored pr
     assert.ok(Math.abs(b.x - prevX - stepPx) < 1e-6, `${stepPx}px/tick at step ${i + 1}`);
     assert.ok(Math.abs(Math.hypot(b.vx, b.vy) - RULES.bullet.speed) < 1e-9);
     prevX = b.x;
-    assert.equal(snap.tanks[0].hp, 3);
+    assert.equal(snap.tanks[0].hp, RULES.tank.hp);
   }
   assert.equal(sim.snapshot().tanks[0].cooldownMs, Math.round(1 * TICK_MS));
 
@@ -697,7 +697,7 @@ test("self-hit: fresh bullet ignores owner; after first bounce damages owner (da
     const res = sim.step();
     assert.equal(res.events.some((e) => e.type === "hit"), false);
   }
-  assert.equal(t0.hp, 3);
+  assert.equal(t0.hp, RULES.tank.hp);
   assert.equal(t0.damageTaken, 0);
   assert.equal(t0.damage, 0);
 
@@ -716,8 +716,8 @@ test("self-hit: fresh bullet ignores owner; after first bounce damages owner (da
     traveled: 100,
   });
   const res2 = sim2.step();
-  assert.deepEqual(res2.events, [{ tick: 0, type: "hit", target: 0, by: 0, hp: 2 }]);
-  assert.equal(o0.hp, 2);
+  assert.deepEqual(res2.events, [{ tick: 0, type: "hit", target: 0, by: 0, hp: RULES.tank.hp - 1 }]);
+  assert.equal(o0.hp, RULES.tank.hp - 1);
   assert.equal(o0.damageTaken, 1);
   assert.equal(o0.damage, 0);
   assert.equal(o0.kills, 0);
@@ -914,33 +914,30 @@ test("3 hits kill, hit/destroyed events, kill/damage attribution, last_alive", (
   assert.equal(endReason, "last_alive");
 
   const hits = allEvents.filter((e) => e.type === "hit");
-  assert.equal(hits.length, 3);
+  const maxHp = RULES.tank.hp;
+  assert.equal(hits.length, maxHp);
   assert.deepEqual(
     hits.map((e) => (e.type === "hit" ? { target: e.target, by: e.by, hp: e.hp } : null)),
-    [
-      { target: 1, by: 0, hp: 2 },
-      { target: 1, by: 0, hp: 1 },
-      { target: 1, by: 0, hp: 0 },
-    ],
+    Array.from({ length: maxHp }, (_, i) => ({ target: 1, by: 0, hp: maxHp - 1 - i })),
   );
   const destroyed = allEvents.filter((e) => e.type === "destroyed");
   assert.equal(destroyed.length, 1);
-  assert.deepEqual(destroyed[0], { tick: hits[2].tick, type: "destroyed", target: 1, by: 0 });
+  assert.deepEqual(destroyed[0], { tick: hits[hits.length - 1].tick, type: "destroyed", target: 1, by: 0 });
 
   assert.equal(t0.kills, 1);
-  assert.equal(t0.damage, 3);
-  assert.equal(t0.hp, 3);
+  assert.equal(t0.damage, maxHp);
+  assert.equal(t0.hp, maxHp);
   assert.equal(t0.alive, true);
   assert.equal(t1.hp, 0);
   assert.equal(t1.alive, false);
-  assert.equal(t1.deathTick, hits[2].tick);
+  assert.equal(t1.deathTick, hits[hits.length - 1].tick);
 
   const snap = sim.snapshot();
   assert.equal(snap.tanks[0].alive, true);
   assert.equal(snap.tanks[1].alive, false);
   assert.equal(snap.tanks[1].hp, 0);
   assert.equal(snap.tanks[0].kills, 1);
-  assert.equal(snap.tanks[0].damage, 3);
+  assert.equal(snap.tanks[0].damage, maxHp);
 
   const rank = sim.ranking("last_alive");
   assert.equal(rank.length, 2);
@@ -950,7 +947,7 @@ test("3 hits kill, hit/destroyed events, kill/damage attribution, last_alive", (
   assert.equal(rank[1].seat, 1);
   assert.equal(rank[1].rank, 2);
   assert.equal(rank[1].alive, false);
-  assert.equal(rank[1].deathTick, hits[2].tick);
+  assert.equal(rank[1].deathTick, hits[hits.length - 1].tick);
 });
 
 test("bounced self-bullet can kill the owner at 1 HP (no kill credit, damageTaken increments)", () => {

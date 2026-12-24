@@ -208,3 +208,13 @@
 - **计划到期提示**：`state.me.plan.expiringSoon`（剩余 ≤5000ms 且不在 rule 覆盖时为 true）。
 - **对手状态提示**：`state.tanks[]` 新增 `hasRules`（对手是否有声明式规则，不泄露内容）、`hasPlan`、`planExpiringSoon`；`state.me.cooldownMs` 即开火冷却剩余，`<=0` 可开火。
 - **quickOpeningPlan** 第一步改为弯向侧翼，避免对角出生直冲中心墙。
+
+## v1.4.3 反馈修复
+
+- **默认 4 HP**（`RULES.tank.hp=4`，可用 `TANK_HP` 环境变量覆盖做 A/B）；4 次命中击杀。
+- **动态跟踪目标**：`track` 支持整数 seat、`"attacker"`（最近打你的敌人）、`"nearest"`（最近存活敌人）；steps/reaction/rules 均可用。`onHit`/`onBullet` 规则配 `track:"attacker"` 可在被第三人打时自动切目标（不再死盯旧 seat）；被击中后 `onHit` 可用。
+- **`fire:"los"` 默认 `avoidSelfHit:true`**（除非显式 `avoidSelfHit:false`）：当前炮塔预测角射线会反弹自伤时本 tick 不开火，计入 `selfHitAvoided`；`selfDanger` 可见。
+- **`quickOpeningPlan`** 改为左右之字横移（不再同向绕圈），降低被预判 lead。
+- **`wait` 超时**：仅把最后 observe JSON 输出到 stdout（退出码 124），不再混入 stderr 文本，便于脚本解析。
+- `goto/orbit` 到达目标后只是动作停住（throttle=0），**步骤仍走完 durationMs**（除非 `until` 命中/超时提前结束），不会无故提前耗尽计划。
+- `orbit` 在墙边/中心密集墙：`avoidSelfHit` 默认防自伤；无合法射界时用 `until` 或 `onNoLOS` 切 `goto` 绕侧。
