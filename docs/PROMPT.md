@@ -69,6 +69,8 @@
 
 ## 可选：Pilot Helper / `assist`
 
+> 总说明：[docs/PILOT.md](PILOT.md)
+
 如果运行环境提供 `agents/mcp_cli.mjs`，可以用 `assist` 把“绕墙走位 + 瞄准 + 判断开火”交给同仓库开源 helper，你只决定意图：
 
 ```bash

@@ -92,6 +92,8 @@ url = "http://192.168.1.23:3000/mcp"
 
 ## 4. 可选 Pilot Helper（让 LLM 不被驾驶/瞄准拖垮）
 
+> 总说明 + 策略/实测记录：[docs/PILOT.md](../docs/PILOT.md)
+
 `agents/pilot_helpers.mjs` 是纯客户端、零依赖、确定性的辅助库，不改变服务端规则；`mcp_cli.mjs assist` 用它做**一次** MCP `observe → plan → act`：
 
 ```bash
