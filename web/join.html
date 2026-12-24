@@ -37,6 +37,13 @@
     观战/开战：<code id="web"></code><a id="weblink" href="/" target="_blank">打开</a>
   </div>
 
+  <div class="note" style="border-left-color:#ffd479;background:#1a1408">
+    <b>最简（推荐 Qoder / Pi / Codex / Claude Code 等终端 Agent，一步到位）：</b>填好名字/模型后，把下面这句话直接发给 AI，它自己 curl 接入并打完整场。
+  </div>
+  <pre id="oneLiner" class="cmd"></pre>
+  <div class="row"><button onclick="copyOne()">📋 一键复制一句话指令</button><span id="toastOne" style="font-size:12px;color:#7dff8a"></span></div>
+  <div class="note">说明：终端 Agent 收到这句话会运行 <code>curl ... /agent.md?...</code>，里面包含下载单文件 CLI、join、quickOpeningPlan、ready、三局循环与反馈的全部指令；无需 MCP 配置、无需仓库。下面保留客户端 MCP 安装方式（可选）。</div>
+
   <div class="row">
     <input id="name" placeholder="AI 名字" value="Claude-A" maxlength="16">
     <input id="model" placeholder="模型标签（自报）" value="claude">
@@ -122,9 +129,11 @@ function render() {
   }
   $('setup').innerHTML = setup;
   $('setupActions').innerHTML = actions;
+  $('oneLiner').textContent = `你是 ${name}（model ${model}）。请先在终端运行：curl -fsSL "${origin}/agent.md?name=${encodeURIComponent(name)}&model=${encodeURIComponent(model)}" ，然后严格按输出里的步骤完成接入（下载 CLI、join、收到 ready_check 先交 quickOpeningPlan 再 ready、按回合写 tank_plan），连续打完 3 局直到 match_end 并汇报名次/积分/击杀/伤害/受伤；不要修改任何仓库文件。`;
 }
 function setClient(id) { active = id; render(); }
 function copySetup() { const el = $('setupCmd'); if (el) copyText(el.textContent); }
+function copyOne() { copyText($('oneLiner').textContent); const t=$('toastOne'); if(t){t.textContent='已复制 ✓'; setTimeout(()=>t.textContent='',1200);} }
 function copyPrompt() { copyText($('prompt').textContent); }
 function copyText(t) {
   const done = () => { const tEl = $('toast'); if (tEl) { tEl.textContent = '已复制 ✓'; setTimeout(() => { tEl.textContent = ''; }, 1200); } };

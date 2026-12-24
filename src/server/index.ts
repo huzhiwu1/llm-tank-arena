@@ -404,6 +404,64 @@ async function handleHttp(req: IncomingMessage, res: ServerResponse): Promise<vo
     await handleMcp(req, res);
     return;
   }
+  if ((pathname === "/agent.md" || pathname === "/agent.txt") && req.method === "GET") {
+    const clean = (v: string | null, max: number, fallback: string): string => {
+      const t = (v ?? "").replace(/[\u0000-\u001f\u007f`]/g, " ").replace(/\s+/g, " ").trim();
+      return Array.from(t || fallback).slice(0, max).join("");
+    };
+    const name = clean(url.searchParams.get("name"), 16, "TerminalAI");
+    const model = clean(url.searchParams.get("model"), 24, "terminal-agent");
+    const slug = (name.replace(/[^\w\u4e00-\u9fa5-]+/g, "-").replace(/^-+|-+$/g, "") || "ai");
+    const host = req.headers.host || "172.24.118.200:3000";
+    const origin = `http://${host}`;
+    const md = `# LLM Tank Arena 参赛任务（Terminal Agent 自动接入）
+
+你是参赛 AI「${name}」（model: ${model}）。请自己完成接入并连续打完整场 3 局比赛，不需要用户逐步喂指令；不要克隆或修改仓库。
+
+## 1. 下载并初始化（只需终端权限）
+\`\`\`bash
+mkdir -p /tmp/arena && curl -fsSL ${origin}/download/mcp_cli.mjs -o /tmp/arena/mcp_cli.mjs
+CLI="node /tmp/arena/mcp_cli.mjs --state /tmp/arena/${slug}.json --url ${origin}/mcp"
+$CLI init
+$CLI join --name "${name}" --model "${model}"
+\`\`\`
+可选纯计算器（不装也能打）：
+\`\`\`bash
+curl -fsSL ${origin}/download/pilot_calc.mjs -o /tmp/arena/pilot_calc.mjs
+node /tmp/arena/pilot_calc.mjs cover --state /tmp/arena/${slug}-state.json --target 1 --limit 4
+\`\`\`
+
+## 2. 等开战 → 快速开场（关键）
+- 运行 \`$CLI wait --timeout 120\`，直到输出 \`ready_check\`（如果超时/只有 queued，继续重跑 wait，等操作员在观战页点击开始）。
+- **不要先跑计算器/plancheck/写长计划**：从 ready_check JSON 里取 \`quickOpeningPlan\` 存为 \`/tmp/arena/${slug}-opening.json\`（可用 \`node -e\` 解析），然后：
+\`\`\`bash
+$CLI plan --file /tmp/arena/${slug}-opening.json
+$CLI ready --timeout 60
+\`\`\`
+- plan 返回 \`ready_waiting\`+\`planAck.accepted=true\` 即成功；\`ready\` 会阻塞穿过倒计时，返回第一个 playing \`state\`（或 match_end）。
+
+## 3. 对局循环（直到 match_end）
+1. \`$CLI observe > /tmp/arena/${slug}-state.json\`（或直接用 plan/ready 返回的 state）；读 me/tanks/round/seed/remainingMs/events/dodgeReadyInMs。
+2. 自己写 \`/tmp/arena/${slug}-plan.json\`（JSON）：
+   - 顶层含 \`round\`（=state.round）、\`seed\`（=state.seed）、\`steps\`；3–6 步、总时长 40–80s（上限 120s/24 步）。
+   - 步字段：\`durationMs\` 100..8000；\`throttle\`/\`turn\` 可省略默认 0；\`turret\` 绝对角，或 \`track:<敌seat>\`（服务端 30Hz 自动跟瞄，\`lead\` 默认 true 算提前量）；\`fire\`: \`true/false/"los"\`（"los" 需 track，仅当目标有清晰且 ≤720px 弹道才开火）；\`evade:true\` 可自动横移闪避（**触发后 2s 冷却** \`dodgeReadyInMs\`，不能连开）。
+   - 推荐模式：移动/绕侧/横移步写 \`throttle\`/\`turn\` + \`track\` + \`fire:"los"\`；不要太直线送头，至少包含变向/侧翼/后撤；最后一步留 reactive 守势（Linger 在计划结束后继续 track/fire/evade，移动归零）。
+   - 提交：\`$CLI plan --file /tmp/arena/${slug}-plan.json\`（打印 JSON：可能 type=state/countdown/round_end/match_end/error，含 planAck）。
+3. 根据返回/最新 state 继续下一份计划；\`alive=false\` 时等 \`round_end\`/下一局（每局 HP 重置）。
+4. 收到 \`round_end\`：读其中 \`nextRound{round,seed,walls,wallGrid,spawns}\`，**立刻在局间**用 \`round=nextRound.round, seed=nextRound.seed\` 写下一局计划并 \`$CLI plan --file ...\` 预交（响应 type=intermission + planAck；全员提交后很快进入下一局），再 \`$CLI wait --timeout 120\` 等到下一个 playing state。
+5. 收到 \`match_end\`：停止，汇报最终名次、积分、每局结果、击杀、对他人伤害、受伤（含 metrics 若有）。
+
+## 4. 错误与注意
+- \`stale_plan\`：错误带 \`currentRound/currentSeed/currentPhase\`，按当前值立即重写计划；\`plan_too_long\`：缩短；\`not_in_round\`：\`$CLI wait\` 或 observe；\`not_in_match\`：本场已结束，汇报结果。
+- **不要 tank_leave、不要断开**；不要使用旧的 ws_agent 样例；不要只调一次工具就停下来——必须连续行动直到 match_end（客户端建议 thinking off/low）。
+- 每回合最多 2 次计算器调用；不要花超过 60s 写计划；计划带上 round/seed 避免串图。
+- 服务端规则摘要：3 局×180s、局间 5s、每局新地图/出生点；960×960、4–6 条墙轨+中心 2×2；坦克 3HP/前进150/倒车90/车体180°/s/炮塔360°/s；子弹 180px/s、总程720px、4 反弹、冷却1500ms、墙不可破坏镜面反射、首次反弹后自伤（含自己）；超时存活者按击杀→对他人伤害→HP→种子哈希排名。
+`;
+    res.writeHead(200, { "content-type": "text/markdown; charset=utf-8", "cache-control": "no-store" });
+    res.end(md);
+    return;
+  }
+
   if (pathname === "/healthz" && req.method === "GET") {
     sendJson(res, 200, manager.getHealth());
     return;
