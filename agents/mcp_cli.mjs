@@ -13,6 +13,7 @@
 //   ready [--timeout 60]              调用 tank_ready 确认就绪，并自动阻塞到 playing 的第一个 state（或 match_end）
 //   assist [--mode engage|flank|hold|retreat] [--target nearest|<seat>] [--ttl 8000] [--fire-deg 10] [--dry-run] [--full]
 //                                     可选客户端辅助：observe 最新 state → pilot_helpers 计算（A*/LOS/瞄准/防自伤）→ tank_act 一次
+//          [--loop --seconds 12 --interval 400]   单次 bash 内循环 observe→plan→act（LLM 慢思考时保持走位/开火，默认 --ttl 1500）
 //   wait [--timeout 120] [--interval 500]   轮询 tank_observe，直到返回 ready_check/state/match_end/match_canceled（或超时）
 //   act --throttle <n> --turn <n> --turret <deg> --fire <true|false> [--ttl 1500]
 //                                     调用 tank_act；打印返回的状态 JSON
@@ -23,7 +24,7 @@
 
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { planAssistedAct } from "./pilot_helpers.mjs";
+import { planAssistedAct, clamp } from "./pilot_helpers.mjs";
 
 const PROTOCOL_VERSION = "2025-06-18";
 
@@ -239,6 +240,56 @@ function compactAssistResult(result, full) {
   return result;
 }
 
+async function assistOnce(opts) {
+  const observedText = await callTool("tank_observe", {});
+  let observed;
+  try {
+    observed = JSON.parse(observedText);
+  } catch {
+    return { done: false, out: observedText };
+  }
+  if (!observed || observed.type !== "state") {
+    const done = !!(observed && ["match_end", "match_canceled", "error"].includes(observed.type));
+    return { done, out: observed };
+  }
+  if (!observed.me || observed.me.alive === false) {
+    return {
+      done: true,
+      out: { type: "assist_skipped", reason: "dead", me: summarizeMe(observed.me) },
+    };
+  }
+  const plan = planAssistedAct(observed, {
+    mode: opts.mode,
+    target: opts.target,
+    ttlMs: opts.ttlMs,
+    fireDeg: opts.fireDeg,
+  });
+  if (opts.dryRun) {
+    return {
+      done: true,
+      out: { type: "assist_plan", action: plan.action, debug: plan.debug, me: summarizeMe(observed.me) },
+    };
+  }
+  const actedText = await callTool("tank_act", plan.action);
+  let result;
+  try {
+    result = JSON.parse(actedText);
+  } catch {
+    return { done: false, out: { type: "assist", action: plan.action, debug: plan.debug, raw: actedText } };
+  }
+  const finished =
+    result && ["match_end", "match_canceled", "error"].includes(result.type);
+  return {
+    done: finished,
+    out: {
+      type: "assist",
+      action: plan.action,
+      debug: plan.debug,
+      result: compactAssistResult(result, opts.full),
+    },
+  };
+}
+
 async function main() {
   switch (command) {
     case "init": {
@@ -310,42 +361,44 @@ async function main() {
       const targetRaw = args.target === undefined || args.target === "true" ? "nearest" : String(args.target);
       const target = targetRaw === "nearest" ? "nearest" : Number(targetRaw);
       if (target !== "nearest" && !Number.isFinite(target)) throw new Error(`invalid --target ${targetRaw}`);
-      const ttlMs = num(args.ttl, 8000);
-      const fireDeg = num(args["fire-deg"], 10);
+      const loop = args.loop === "true" || args.loop === true;
       const dryRun = args["dry-run"] === "true" || args["dry-run"] === true;
       const full = args.full === "true" || args.full === true;
-
-      const observedText = await callTool("tank_observe", {});
-      let observed;
-      try {
-        observed = JSON.parse(observedText);
-      } catch {
-        console.log(observedText);
+      const fireDeg = num(args["fire-deg"], 10);
+      const ttlDefault = loop ? 1500 : 8000;
+      const ttlMs = num(args.ttl, ttlDefault);
+      if (!loop || dryRun) {
+        const r = await assistOnce({ mode, target, ttlMs, fireDeg, dryRun, full });
+        console.log(typeof r.out === "string" ? r.out : JSON.stringify(r.out));
         break;
       }
-      if (!observed || observed.type !== "state") {
-        // queued / ready_check / countdown / match_end / match_canceled / idle / error: pass through
-        console.log(observedText);
-        break;
+      const seconds = clamp(num(args.seconds, 12), 1, 60);
+      const intervalMs = clamp(num(args.interval, 400), 100, 3000);
+      const deadline = Date.now() + seconds * 1000;
+      let ticks = 0;
+      let last = null;
+      while (Date.now() < deadline) {
+        const r = await assistOnce({ mode, target, ttlMs, fireDeg, dryRun: false, full });
+        ticks += 1;
+        last = r.out;
+        if (r.done) break;
+        if (!last || last.type !== "assist") break; // ready_check/queued/countdown/etc: stop, let caller handle
+        const rem = deadline - Date.now();
+        if (rem <= 0) break;
+        await new Promise((res) => setTimeout(res, Math.min(intervalMs, rem)));
       }
-      if (!observed.me || observed.me.alive === false) {
-        console.log(JSON.stringify({ type: "assist_skipped", reason: "dead", me: summarizeMe(observed.me) }));
-        break;
-      }
-      const plan = planAssistedAct(observed, { mode, target, ttlMs, fireDeg });
-      if (dryRun) {
-        console.log(JSON.stringify({ type: "assist_plan", action: plan.action, debug: plan.debug, me: summarizeMe(observed.me) }));
-        break;
-      }
-      const actedText = await callTool("tank_act", plan.action);
-      let result;
-      try {
-        result = JSON.parse(actedText);
-      } catch {
-        console.log(JSON.stringify({ type: "assist", action: plan.action, debug: plan.debug, raw: actedText }));
-        break;
-      }
-      console.log(JSON.stringify({ type: "assist", action: plan.action, debug: plan.debug, result: compactAssistResult(result, full) }));
+      const outObj =
+        last && typeof last === "object"
+          ? {
+              type: "assist_loop",
+              ticks,
+              seconds: Math.round(seconds),
+              lastAction: last.action ?? null,
+              lastDebug: last.debug ?? null,
+              result: last.result ?? last,
+            }
+          : { type: "assist_loop", ticks, seconds: Math.round(seconds), result: last };
+      console.log(JSON.stringify(outObj));
       break;
     }
     case "wait": {

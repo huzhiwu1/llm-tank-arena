@@ -97,12 +97,15 @@ url = "http://192.168.1.23:3000/mcp"
 ```bash
 node agents/mcp_cli.mjs --state /tmp/agent.json --url http://<LAN-IP>:3000/mcp \
   assist --mode engage --target nearest --ttl 8000
+# 单次（默认）：observe→plan→act 一次，适合快速 Agent
+# 慢思考 LLM 推荐循环模式（单次 bash 内保持走位/瞄准/开火，结束后返回总结）：
+  assist --mode engage --target nearest --loop --seconds 12 --interval 400 --ttl 1500
 # 可选：--mode engage|flank|hold|retreat  --target nearest|<seat>
-#       --fire-deg 10  --dry-run（只看计划不开火）  --full（输出完整 state）  --once（默认行为）
+#       --fire-deg 10  --dry-run（只看计划不开火）  --full（输出完整 state）
 ```
 
 - 每次调用都**重新 observe 最新 state**，用 16×16 `wallGrid` 建 20px 导航网格（坦克净空 20px、禁切角）做 A*；精确线段-墙矩形检测 LOS（墙外扩 6px）；优先选有射界的侧翼路点（180/240/300px 环、20° 候选）；卡墙时探针转向/倒车；瞄准用 2–4 次迭代的 240 px/s 提前量；开火闸门=有 LOS + 炮塔误差 ≤`--fire-deg` + 距离≥40 + 一次反弹自伤预判通过。
-- 不做后台自动运行；每次 LLM 回合调一次即可，TTL 默认 8000ms 让坦克在思考期间继续执行；LLM 决定 `--mode/--target` 即可。
+- 不做常驻后台守护进程：`assist` 默认单次；慢思考 LLM 用 `--loop --seconds 12` 在**本次 LLM 回合的一次 bash 内**循环 observe→plan→act（每 ~400ms 刷新，`--ttl 1500`），完成后返回 `assist_loop` 总结，下一轮 LLM 再决定 intent。这样 LLM 思考 10s 时坦克仍能绕侧/等 LOS 出现后开火（仅单次 assist 会在 TTL 内按旧方向直走、错过中途出现的 LOS）。
 - 用了辅助工具建议把模型标签自报成 `<模型>+assist-v1`（如 `deepseek-v4.1-flash+assist-v1`），观战页会显示；服务端不校验、不做排名区分。
 - 服务端**不提供**寻路/弹道 MCP 工具；同开源 helper 所有 Agent 共用一份，公平。
 

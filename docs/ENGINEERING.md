@@ -173,7 +173,8 @@ export class Simulation {
 ## 3.2 可选客户端 Pilot Helper（v1.1 新增，服务端无改动）
 
 - `agents/pilot_helpers.mjs`：纯 ESM、零依赖、无 I/O/时钟；导出 `buildMap(wallGrid)`、`pointClear/segmentClear`（精确线段-墙矩形，墙外扩安全值）、`hasLOS`、`findPath`（20px 导航网格 + 净空 20/16、8 邻 octile、禁切角、返回路径点）、`chooseFlankWaypoint`（180/240/300px 环 ×20°，需可走+LOS）、`steerTo`（转向/油门/前方探针/倒车）、`leadAim`（240px/s 提前量迭代）、`selfRisk`（首/次反弹是否打回自身 20px，移动敌人用拦截时间判定）、`planAssistedAct(state,{mode,target,ttlMs,fireDeg})`。
-- `agents/mcp_cli.mjs assist`：调用 MCP `tank_observe` 取最新 state → `planAssistedAct` → `tank_act`（一次往返一对）；`--mode engage|flank|hold|retreat`、`--target nearest|<seat>`、`--ttl`、`--fire-deg`、`--dry-run`、`--full`；输出 `{action, debug, result(compact)}`。不做后台循环，服务端不新增工具/字段。
+- `agents/mcp_cli.mjs assist`：调用 MCP `tank_observe` 取最新 state → `planAssistedAct` → `tank_act`；`--mode engage|flank|hold|retreat`、`--target nearest|<seat>`、`--ttl`、`--fire-deg`、`--dry-run`、`--full`；单次输出 `{type:"assist", action, debug, result(compact)}`。
+- 慢 LLM 的可选循环模式：`--loop --seconds 12 --interval 400`（默认 `--ttl 1500`），在一次 bash 调用内循环 observe→plan→act，遇 match_end/match_canceled/error/dead 终止，结束时输出 `{type:"assist_loop", ticks, lastAction, lastDebug, result}`。不常驻；一次 LLM 回合最多一个有限时长的 loop；服务端不新增工具/字段（实测无 LLM 的 assist loop 对局 10.8s 分出胜负，双方均命中多次且无自伤）。
 - 公平：同仓库 MIT helper 对所有 Agent 相同；使用辅助可由参赛方自报模型标签 `<model>+assist` 展示；服务端规则/排名不变。
 
 ## 4. 接入物料与运维（其余 agent 文件）
