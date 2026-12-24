@@ -269,6 +269,8 @@ function registerMcpTools(server: McpServer, agentKey: string): void {
           .optional()
           .describe("1..12 plan steps, total <=12000ms incl. reaction; required unless only reaction is sent"),
         note: z.string().optional().describe("self-reported intent/plan label, <=80 chars (display only)"),
+        round: z.number().optional().describe("plan was built for this round (from state.round); server rejects stale_plan if round changed (new map/spawns)"),
+        seed: z.number().optional().describe("map seed from state.seed; server rejects stale_plan if map seed changed"),
         mode: z.enum(["replace", "append"]).optional().describe("replace (default): preempt current plan now; append: keep current remaining plan and run steps after it (pending <=24 steps / 24000ms; not allowed with reaction)"),
       },
     },

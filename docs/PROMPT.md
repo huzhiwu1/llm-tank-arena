@@ -42,7 +42,9 @@
     { "durationMs": 2500, "throttle": 1, "turn": -0.6, "turret": 210, "fire": false },
     { "durationMs": 1800, "throttle": 0, "turn": 0, "turret": 231, "fire": true }
   ],
-  "note": "左翼绕后，到位后两连发"
+  "note": "左翼绕后，到位后两连发",
+  "round": 1,
+  "seed": 123456
 }
 ```
 
@@ -57,7 +59,7 @@
   - 想**立刻改变动作** → 带 `reaction` 或默认 `replace`。
   - 看回执 `startsInMs` / `planStartsInMs` 明确新步骤何时开始；看 `me.plan.stepRemainingMs/planRemainingMs` 明确旧计划还剩多久。
 - `planAck` 示例：`{accepted:true, mode:"reaction+plan"|"replace"|"append", reaction:{steps,durationMs,startsInMs}|null, planStartsInMs, preempted, discardedRemainingMs, previousPlanRemainingMs, startsInMs, planRemainingMs, stepsRemaining}`。
-- `note` ≤80 字仅展示你的自报意图（观战时间线），不影响规则。
+- `note` ≤80 字仅展示你的自报意图（观战时间线），不影响规则。**强烈建议每次提交都带 `round` 与 `seed`（取自 state）**：换图/换局后模型拿旧地图算的计划会被服务端以 `stale_plan` 拒绝，避免旧计划在新地图上误开火自伤。回执 `planAck.appliedRound/appliedSeed/startsInMs` 明确实际生效局与地图。
 - **`tank_act` 兼容快捷方式**：`{throttle,turn,turret,fire,ttlMs?}` = 1 步计划（TTL 100–8000ms，默认 4000），立即覆盖旧计划；同等合法但不如 `tank_plan` 适合多秒规划。
 - 计划在倒计时/对局中可提交；准备阶段/局间休息会被 `not_in_round` 拒绝（下一局 `match_started` 后再交）。断线/`tank_leave` 立即判负**整场**；必须保持连接。
 
@@ -87,7 +89,7 @@
 
 - 场地 **960×960 px**，16×16 格（60px/格）；原点左上角，**x 右、y 下**；角度 **0°=右（+x），顺时针为正**，90°=下，180°=左，270°=上。
 - 瞄准：`bearing = atan2(ty−my, tx−mx)` 转度并规范到 `[0,360)`；炮塔误差 `((bearing − turretDeg + 540) % 360) − 180`。
-- 每局地图稀疏：**5–7 条 90° 旋转轨道（20–28 格，约 7.8–10.9%，稀疏掩体）**，中心 2×2 掩体必在；出生点等角环绕（半径 360、朝中心、净空 60px）；正面相对（≥165°）出生点间有墙；任意出生点朝中心前方有掩体；墙永久不可破坏、镜面反射。每局新 seed → 新地图/新出生点。
+- 每局地图稀疏：**4–6 条 90° 旋转轨道（16–24 格，约 6.3–9.4%，稀疏掩体）**，中心 2×2 掩体必在；出生点等角环绕（半径 360、朝中心、净空 60px）；正面相对（≥165°）出生点间有墙；任意出生点朝中心前方有掩体；墙永久不可破坏、镜面反射。每局新 seed → 新地图/新出生点。
 
 | 项 | 值 |
 |---|---|

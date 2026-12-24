@@ -444,7 +444,7 @@ export class Simulation {
       }
       if (ok) eligible.push(oi);
     }
-    if (eligible.length < 4) throw new Error("failed to generate a valid map");
+    if (eligible.length < 3) throw new Error("failed to generate a valid map");
 
     const INSET = 8;
 
@@ -466,8 +466,8 @@ export class Simulation {
       return false;
     };
 
-    const ADDED_MIN = 4;
-    const ADDED_MAX = 6;
+    const ADDED_MIN = 3;
+    const ADDED_MAX = 5;
     const maxAttempts = 2000;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {

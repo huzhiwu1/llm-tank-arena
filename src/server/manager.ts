@@ -318,6 +318,16 @@ export class Manager {
     const parsed = this.parsePlan(raw);
     if (!parsed.ok) return errorMsg(parsed.code, parsed.error);
     const rawObj = raw as Record<string, unknown>;
+    if (rawObj.round !== undefined) {
+      if (typeof rawObj.round !== "number" || rawObj.round !== match.round) {
+        return errorMsg("stale_plan", `计划基于旧 round=${String(rawObj.round)}，当前已是 round=${match.round}（新地图/新出生点）；请重新 tank_observe 后再规划`);
+      }
+    }
+    if (rawObj.seed !== undefined) {
+      if (typeof rawObj.seed !== "number" || rawObj.seed !== match.seed) {
+        return errorMsg("stale_plan", `计划基于旧 seed=${String(rawObj.seed)}，当前 round=${match.round} seed=${match.seed}（地图已换）；请重新 tank_observe 后再规划`);
+      }
+    }
     let mode: "replace" | "append" = "replace";
     if (rawObj.mode !== undefined) {
       if (rawObj.mode !== "replace" && rawObj.mode !== "append") return errorMsg("invalid_plan", "mode 只能是 replace 或 append");
@@ -400,6 +410,8 @@ export class Manager {
         ...(previousRemainingMs > 0 ? { warning: `replace 丢弃了旧计划剩余 ${previousRemainingMs}ms；想接着执行请用 mode:"append"` } : {}),
       };
     }
+    ack.appliedRound = match.round;
+    ack.appliedSeed = match.seed;
     console.log(JSON.stringify({
       evt: "plan", matchId: match.matchId, round: match.round, name: s.name ?? "",
       mode: ack.mode, steps: parsed.steps.length, totalMs: parsed.totalDurationMs,
@@ -904,6 +916,7 @@ export class Manager {
       phase: "playing",
       round: match.round,
       totalRounds: match.totalRounds,
+      seed: match.seed,
       remainingMs: snap.remainingMs,
       elapsedMs,
       tickMs: TICK_MS,
@@ -953,6 +966,7 @@ export class Manager {
       phase: "playing",
       round: match.round,
       totalRounds: match.totalRounds,
+      seed: match.seed,
       remainingMs: snap.remainingMs,
       elapsedMs,
       tickMs: TICK_MS,
@@ -1078,7 +1092,7 @@ export class Manager {
       model: s.model ?? "",
       color: s.color ?? COLORS[seat % COLORS.length],
       rulesVersion: RULES_VERSION,
-      rules: RULES,
+      rules: { ...RULES, roundMs: this.roundMs, intermissionMs: this.intermissionMs, countdownMs: this.countdownMs },
       seed: match.seed,
       phase: "preparing",
       serverTimeMs: Date.now(),
@@ -1169,6 +1183,8 @@ export class Manager {
       endedAtMs: Date.now(),
       serverTimeMs: Date.now(),
       ranking,
+      winnerSeat: ranking[0]?.seat ?? null,
+      winnerName: ranking[0]?.name ?? null,
       scores: this.buildScores(match),
     };
     match.roundResults.push({ ...payload });

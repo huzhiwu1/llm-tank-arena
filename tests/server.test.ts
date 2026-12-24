@@ -96,7 +96,8 @@ function assertReadyCheck(msg: AnyMsg, total = 2): void {
   assert.equal(msg.round, 1);
   assert.equal(msg.totalRounds, 3);
   assert.equal(msg.rules.maxRounds, 3);
-  assert.equal(msg.rules.intermissionMs, 5000);
+  assert.equal(msg.rules.intermissionMs, 220); // test env override
+  assert.equal(msg.rules.roundMs, 1600);
   assert.equal(msg.rules.plan.totalMaxMs, 24000);
   assert.equal(msg.rules.plan.queueMaxMs, 48000);
   assert.equal(msg.rules.plan.queueMaxSteps, 24);

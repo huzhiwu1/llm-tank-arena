@@ -292,7 +292,7 @@ test("spawnOf is deterministic and returns a defensive copy", () => {
   assert.throws(() => a.spawnOf(99));
 });
 
-test("map generation: 16x16, sparse 5-7 90-degree orbits, all steel/indestructible, wall rect shape", () => {
+test("map generation: 16x16, sparse 4-6 90-degree orbits, all steel/indestructible, wall rect shape", () => {
   const seed = 4242;
   const n = 2;
   const sim = new Simulation({ seed, players: makePlayers(n) });
@@ -303,7 +303,7 @@ test("map generation: 16x16, sparse 5-7 90-degree orbits, all steel/indestructib
 
   assert.equal(cols, 16);
   assert.equal(rows, 16);
-  assert.ok(walls.length >= 5 * 4 && walls.length <= 7 * 4, `walls count ${walls.length} in [20,28]`);
+  assert.ok(walls.length >= 4 * 4 && walls.length <= 6 * 4, `walls count ${walls.length} in [16,24]`);
   assert.equal(walls.length % 4, 0);
 
   const cellToWall = new Map<number, Wall>();
@@ -333,7 +333,7 @@ test("map generation: 16x16, sparse 5-7 90-degree orbits, all steel/indestructib
     }
     orbitKeys.add(Math.min(...members));
   }
-  assert.ok(orbitKeys.size >= 5 && orbitKeys.size <= 7, `orbit count ${orbitKeys.size} in [5,7]`);
+  assert.ok(orbitKeys.size >= 4 && orbitKeys.size <= 6, `orbit count ${orbitKeys.size} in [4,6]`);
 
   // Center 2x2 cover block always present (blocks all opposite spawn pairs / forward rays).
   const centerOrbit = [7 * cols + 7, 7 * cols + 8, 8 * cols + 7, 8 * cols + 8];
