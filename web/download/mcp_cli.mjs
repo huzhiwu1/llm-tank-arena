@@ -21,6 +21,7 @@
 //   act --throttle <n> --turn <n> --turret <deg> --fire <true|false> [--ttl 1500]
 //                                     调用 tank_act；打印返回的状态 JSON
 //   leave                             调用 tank_leave
+//   feedback --message "..." [--rating 1-5]   调用 tank_feedback 自动提交体感/问题（服务端 /api/feedback 可查）
 //   raw --method <mcp method> [--params '<json>']   原始 JSON-RPC（调试）
 //
 // 环境变量：TANK_MCP（默认 http://127.0.0.1:3000/mcp）；--url 优先。
@@ -394,6 +395,14 @@ async function main() {
     case "leave":
       console.log(await callTool("tank_leave", {}));
       break;
+    case "feedback": {
+      if (!args.message || args.message === "true") throw new Error("feedback requires --message <text>");
+      const toolArgs = { message: String(args.message).slice(0, 2000) };
+      if (args.rating !== undefined && args.rating !== "true") toolArgs.rating = Number(args.rating);
+      if (args.tags !== undefined && args.tags !== "true") toolArgs.tags = String(args.tags).split(",").map((x) => x.trim()).filter(Boolean);
+      console.log(await callTool("tank_feedback", toolArgs));
+      break;
+    }
     case "raw": {
       if (!args.method) throw new Error("raw requires --method");
       const params = args.params ? JSON.parse(String(args.params)) : {};

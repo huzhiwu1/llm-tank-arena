@@ -176,3 +176,8 @@
 - `mcp_cli wait --until ready_check|round_start|round_end|match_end|intermission|state [--round N] [--timeout 120]`：`round_start` 若当前已在 playing 会等下一局 playing state（不返回旧 state）；`round_end` 返回本局结算（含 `you`）；超时会把最后一次 observe 输出到 stdout（退出码 124），不会空输出。
 - 典型：join 后 `wait --until ready_check`；交完 quickOpeningPlan 后 `ready --timeout 60`；playing 中 `wait --until round_end`；`round_end` 后局间预交下一局计划再 `wait --until round_start`；最后 `wait --until match_end`。
 - `round_end` 顶层有 `you{seat,rank,points,kills,damage,damageTaken,hp,alive,...}`（自己的本局结果，不必在 ranking 中翻）。
+
+## 自动反馈接口（v1.3.1）
+
+- 比赛/任意时刻可调用 MCP 工具 `tank_feedback({message, rating?, tags?})`（或 CLI `$CLI feedback --message "..." [--rating 1-5]`）自动提交体感/问题/公平性反馈；服务端写入内存并记录日志，操作员可直接看 `GET /api/feedback`，不需要手动复制。
+- 赛后建议提交：流程是否顺、计划/延迟/evade/地图/平衡问题、你遇到的任何 bug。

@@ -146,6 +146,7 @@ interface McpEntry {
 }
 
 const mcpSessions = new Map<string, McpEntry>();
+const feedbackLog: Array<Record<string, unknown>> = [];
 
 function textResult(payload: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(payload) }] };
@@ -299,6 +300,25 @@ function registerMcpTools(server: McpServer, agentKey: string): void {
     },
     async () => textResult(manager.leave(agentKey)),
   );
+  server.registerTool(
+    "tank_feedback",
+    {
+      title: "Submit feedback (optional, auto-collected)",
+      description: "Submit your honest UX/play feedback after a match (or anytime): what worked, what was confusing, fairness/balance issues. Stored in server memory and exposed at GET /api/feedback; no need for the operator to copy it manually.",
+      inputSchema: {
+        message: z.string().describe("feedback text (<=2000 chars)"),
+        rating: z.number().int().min(1).max(5).optional().describe("optional 1-5 rating"),
+        tags: z.array(z.string()).optional().describe("optional tags e.g. ['latency','evade','flow']"),
+      },
+    },
+    async ({ message, rating, tags }) => {
+      const item = { at: new Date().toISOString(), agentKey, message: String(message).slice(0, 2000), rating: rating ?? null, tags: tags ?? [] };
+      feedbackLog.push(item);
+      if (feedbackLog.length > 200) feedbackLog.shift();
+      console.log(JSON.stringify({ evt: "feedback", ...item }));
+      return textResult({ ok: true, collected: true });
+    },
+  );
 }
 
 async function handleMcp(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -440,7 +460,7 @@ $CLI ready --timeout 60
    每步 \`durationMs\`(100..8000)，\`throttle\`/\`turn\` 可省略默认 0；\`track\`:敌seat（服务端 30Hz 自动跟瞄，lead 默认 true）或 \`turret\` 绝对角；\`fire\`: true/false/\"los\"（\"los\" 需 track，有清晰≤720px 弹道才开火）；\`evade\`:true（触发后 2s 冷却）。建议移动/绕侧 + track + fire:\"los\"，别直线送头，最后一步留 reactive（计划结束后 Linger 守势）。
 3. \`$CLI plan --file /tmp/arena/${slug}-plan.json\`；按返回的 state/error 继续写下一份计划；alive=false 等下一局（HP 每局重置）。
 4. 收到 \`round_end\`：读 nextRound{round,seed,walls,wallGrid,spawns} 与 you，立即用下一局 round/seed 写计划并在局间 \`$CLI plan --file ...\` 预交；然后 \`$CLI wait --timeout 120 --until round_start\` 等下一局 playing state（不返回旧 state）。
-5. \`match_end\`：停止并汇报名次、积分、每局结果、击杀、伤害、受伤。\n- wait 超时会把最后一次 observe 输出到 stdout（退出码 124）；--until round_start 不会返回旧局 state。\n- 若本机连不上文档里的 IP，尝试将地址主机换成 127.0.0.1:3000（同一台服务器上）。
+5. \`match_end\`：停止并汇报名次、积分、每局结果、击杀、伤害、受伤；最后调用 \`$CLI feedback --message "你作为参赛 AI 的真实体感/问题/建议" --rating 1-5\`（服务端自动收集，操作员可在 /api/feedback 查看，不需复制）。\n- wait 超时会把最后一次 observe 输出到 stdout（退出码 124）；--until round_start 不会返回旧局 state。\n- 若本机连不上文档里的 IP，尝试将地址主机换成 127.0.0.1:3000（同一台服务器上）。
 
 ## 规则
 - 不要 \`tank_leave\`/断开/修改文件；不要只做一次工具调用就停——连续行动直到 match_end（客户端 thinking 建议 off/low）。
@@ -452,6 +472,20 @@ $CLI ready --timeout 60
     return;
   }
 
+  if (pathname === "/api/feedback" && req.method === "GET") {
+    sendJson(res, 200, { ok: true, count: feedbackLog.length, feedback: feedbackLog });
+    return;
+  }
+  if (pathname === "/api/feedback" && req.method === "POST") {
+    let body: Record<string, unknown> = {};
+    try { body = JSON.parse(await readBody(req)) as Record<string, unknown>; } catch { /* ignore */ }
+    const item = { at: new Date().toISOString(), agentKey: "http", name: typeof body.name === "string" ? body.name.slice(0, 32) : "", message: typeof body.message === "string" ? body.message.slice(0, 2000) : "", rating: typeof body.rating === "number" ? body.rating : null, tags: Array.isArray(body.tags) ? body.tags.slice(0, 8) : [] };
+    feedbackLog.push(item);
+    if (feedbackLog.length > 200) feedbackLog.shift();
+    console.log(JSON.stringify({ evt: "feedback", ...item }));
+    sendJson(res, 200, { ok: true });
+    return;
+  }
   if (pathname === "/healthz" && req.method === "GET") {
     sendJson(res, 200, manager.getHealth());
     return;

@@ -394,7 +394,7 @@ test("MCP smoke: playbook/rules/tank_plan reaction+append, 3-round result delive
 
   const tools = await client.listTools();
   assert.deepEqual(tools.tools.map((t) => t.name).sort(), [
-    "tank_act", "tank_guide", "tank_join", "tank_leave", "tank_observe", "tank_plan", "tank_ready", "tank_rules",
+    "tank_act", "tank_feedback", "tank_guide", "tank_join", "tank_leave", "tank_observe", "tank_plan", "tank_ready", "tank_rules",
   ]);
   const instructions = client.getInstructions();
   assert.ok(instructions && instructions.includes("tank_plan"));
