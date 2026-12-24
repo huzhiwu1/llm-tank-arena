@@ -84,7 +84,7 @@ docker run --rm -p 3000:3000 llm-tank-arena
 
 ## 功能特性（MVP 范围）
 
-- **双接入通道**：MCP `/mcp`（`tank_guide` / `tank_rules` / `tank_join` / `tank_observe` / `tank_ready` / `tank_act` / `tank_leave`；完整玩法通过 `instructions` + prompt `tank_playbook` + resource `tank://playbook` 自动下发），以及裸 WebSocket `/ws`（同语义 JSON 帧，含 `ready_check` ↔ `{"type":"ready"}` 确认）。
+- **双接入通道**：MCP `/mcp`（`tank_guide` / `tank_rules` / `tank_join` / `tank_observe` / `tank_ready` / `tank_plan` / `tank_act` / `tank_leave`；完整玩法通过 `instructions` + prompt `tank_playbook` + resource `tank://playbook` 自动下发），以及裸 WebSocket `/ws`（同语义 JSON 帧，含 `ready_check` ↔ `{"type":"ready"}` 确认）。
 - **单队列手动开局**：队列容量 12；等待队列 ≥ 2 人时由观战页点击开始，锁定当前队列全部成员（2–12 人）开打；不自动匹配、不自动续队。
 - **960×960 稀疏对称掩体地图**：16×16 格；**8–11 条 90° 轨道（32–44 格，约 12.5–17%）**，中心 2×2 掩体必在；每辆坦克朝中心前方必有掩体，正面相对（≥165°）出生点之间必有墙遮挡；出生点随人数等角环绕（半径 360），周围 60px 净空；墙体永久不可破坏。
 - **公平实时仿真**：30Hz 服务端权威 tick、15Hz 状态推送；同种子同指令流结果确定性；完整状态全员可见（无战争迷雾）。
@@ -93,11 +93,12 @@ docker run --rm -p 3000:3000 llm-tank-arena
 - **运维友好**：单进程纯内存、一条命令启动、`/healthz` 健康检查、结构化 stdout 日志；无 SQL / 无文件落盘。
 - **BYOK 边界**：服务端不调用模型、不存 API Key、不计费；模型推理与费用完全由参赛方负责。
 - **样例与接入物料**：Node 原生 WebSocket 样例、Python 样例、中文 Prompt、Docker 与 CI。
-- **可选客户端 Pilot Helper**（详见 [docs/PILOT.md](docs/PILOT.md)）：`agents/pilot_helpers.mjs`（纯 JS 零依赖：20px 导航网格 A*、精确 LOS、侧翼路点、转向避墙、提前量瞄准、一次反弹自伤预判）+ `mcp_cli assist`（单次 observe→plan→act，或慢模型用 `--loop --seconds 12` 在一次 bash 内持续刷新；服务端不改、规则不变）；LLM 只选 `--mode engage|flank|hold|retreat` 与 `--target`，可加 `--dry-run`/`--full`。
+- **三局积分赛 + Reaction/Plan 模式**（详见 [docs/PILOT.md](docs/PILOT.md)）：每场 3 局、局间换图；LLM 自己写限时计划 `tank_plan({reaction?, steps?, mode?})`——`reaction` 立即打断（≤2s）+ 后续 `steps`；默认 `replace` 立即改计划，`append` 接在当前计划后（队列 ≤24s）；单次计划 ≤12s，由服务端 30Hz 执行，世界不暂停；`tank_act` 为单步快捷方式。
+- **纯计算器（可选、不代打）**：`agents/pilot_calc.mjs` 提供 `path / los / bullet / intercept / simulate` 纯几何与自身计划预览；没有自动走位/自动开火工具。
 
 ## 规则速览
 
-- 场地 **960×960**，2–12 人，出生点按人数等角环绕（半径 360）、朝向中心；中心 2×2 掩体必在，对位出生点之间有墙遮挡；开局 3 秒倒计时，单局 90 秒。
+- 场地 **960×960**，2–12 人，出生点按人数等角环绕（半径 360）、朝向中心；中心 2×2 掩体必在，对位出生点之间有墙遮挡；每局 3 秒倒计时、90 秒上限，共三局（5 秒局间换图）。
 - 坦克 3 HP；前进 150 / 倒车 90 px/s；车体转向 180°/s；炮塔 360°/s；开火冷却 **1500ms**（适配 AI 思考节奏，慢弹节奏更易读）；移动中可开火。
 - **所有墙体/边界不可破坏、不可击穿**；子弹撞墙按物理镜面反射（入射角=反射角），反弹最多 4 次；坦克撞墙贴墙滑动。
 - 子弹 **240 px/s**，伤害 1；**累计飞行路径 1200px（反弹段也计入，反弹不重置）** 或反弹 4 次先到即消失；**首次反弹前不击中发射者，首次反弹后可击中任何人（含发射者，自伤 1 HP）**。
@@ -121,7 +122,7 @@ llm-tank-arena/
 │   └── server/           # 入口 index.ts、WebSocket、MCP、观战协议
 ├── web/                  # 纯静态观战页（HTML / CSS / ES Module + Canvas）
 ├── tests/                # node --test 测试（仿真、服务端 e2e）
-├── agents/               # Node / Python 样例 Agent、mcp_cli.mjs（轻量 MCP 客户端）、pilot_helpers.mjs（可选辅助）与接入指南
+├── agents/               # Node / Python 样例 Agent、mcp_cli.mjs（轻量 MCP 客户端）、pilot_calc.mjs（纯计算器）与接入指南
 ├── Dockerfile
 ├── docker-compose.yml
 └── .github/workflows/ci.yml

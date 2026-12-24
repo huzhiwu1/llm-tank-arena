@@ -226,16 +226,53 @@ function registerMcpTools(server: McpServer, agentKey: string): void {
     {
       title: "Drive the tank",
       description:
-        "Send a control command (latest wins, persists until ttlMs expires). throttle -1..1 (forward 150 px/s max, reverse 90 px/s max, smooth accel 300 px/s^2); turn -1..1 (hull turn rate 180 deg/s); turret 0..360 deg absolute aim (0=right, clockwise positive, slew 360 deg/s); fire boolean (600ms cooldown; can fire while moving); ttlMs 100..5000 (default 1500). Returns the latest state/countdown/match_end JSON immediately. During the 3s countdown you may pre-send one command. Do NOT stay silent for 15s during play or you are forfeited.",
+        "Single-step command shortcut (equivalent to a 1-step plan; preempts any active plan). throttle -1..1 (forward 150 / reverse 90 px/s max, accel 300 px/s^2); turn -1..1 (hull turn +/-180 deg/s); turret 0..360 absolute aim (0=right, clockwise positive, slew 360 deg/s); fire boolean (1500ms cooldown; can fire while moving); ttlMs 100..8000 (default 4000). Returns latest state/countdown/round_end/match_end. Prefer tank_plan for multi-second plans while you think. Silence never auto-forfeits; disconnect/leave does.",
       inputSchema: {
         throttle: z.number().describe("-1..1 target speed (forward up to 150, reverse up to 90 px/s)"),
         turn: z.number().describe("-1..1 hull turn (-1 left, 1 right, max 180 deg/s)"),
         turret: z.number().describe("0..360 absolute turret target angle in degrees (0=right, clockwise positive)"),
         fire: z.boolean().describe("fire whenever cooldown allows while this command is active"),
-        ttlMs: z.number().int().optional().describe("command lifetime in ms, 100..5000, default 1500"),
+        ttlMs: z.number().int().optional().describe("command lifetime in ms, 100..8000, default 4000"),
       },
     },
     async (args) => textResult(manager.act(agentKey, args)),
+  );
+  server.registerTool(
+    "tank_plan",
+    {
+      title: "Submit a timed action plan (recommended)",
+      description:
+        "Submit a sequence of timed steps executed by the server at 30Hz while you think about the next plan. Three ways to interact: (1) REACTION+PLAN: optional reaction (1..2 steps <=2000ms) preempts old plan NOW, then steps run after it — one call handles urgent response + follow-up; (2) PLAN replace (default): steps start now, old tail discarded (reports discardedRemainingMs); (3) PLAN append: current plan keeps running, steps are queued after it (reports startsInMs; pending <=24 steps / 24000ms). Each step durationMs 100..8000, total <=12000ms. Use replace/reaction when new state changed your plan; use append when the new steps are a continuation after the current plan. When plan finishes the tank safely idles. When all queued steps finish the tank safely idles (never auto-forfeits for silence). Returns latest state/countdown/round_end/match_end JSON. Matches are 3 rounds; each round has a fresh map/spawns; submit a new plan after each round_started. Optional note (<=80 chars) is shown as your self-reported intent and has no rule effect.",
+      inputSchema: {
+        reaction: z
+          .array(
+            z.object({
+              durationMs: z.number().describe("reaction step duration in ms, 100..2000 (total reaction <=2000)"),
+              throttle: z.number().describe("-1..1"),
+              turn: z.number().describe("-1..1"),
+              turret: z.number().describe("0..360 absolute target angle (0=right, clockwise)"),
+              fire: z.boolean().describe("hold fire during this reaction step"),
+            }),
+          )
+          .optional()
+          .describe("optional immediate reaction (1..2 steps, total <=2000ms): preempts current plan NOW, then your steps run after it"),
+        steps: z
+          .array(
+            z.object({
+              durationMs: z.number().describe("step duration in ms, 100..8000"),
+              throttle: z.number().describe("-1..1"),
+              turn: z.number().describe("-1..1"),
+              turret: z.number().describe("0..360 absolute target angle (0=right, clockwise)"),
+              fire: z.boolean().describe("hold fire during this step"),
+            }),
+          )
+          .optional()
+          .describe("1..12 plan steps, total <=12000ms incl. reaction; required unless only reaction is sent"),
+        note: z.string().optional().describe("self-reported intent/plan label, <=80 chars (display only)"),
+        mode: z.enum(["replace", "append"]).optional().describe("replace (default): preempt current plan now; append: keep current remaining plan and run steps after it (pending <=24 steps / 24000ms; not allowed with reaction)"),
+      },
+    },
+    async (args) => textResult(manager.plan(agentKey, args)),
   );
   server.registerTool(
     "tank_observe",
@@ -444,6 +481,9 @@ agentWss.on("connection", (ws: WebSocket) => {
         break;
       case "act":
         send(manager.act(key, m));
+        break;
+      case "plan":
+        send(manager.plan(key, m));
         break;
       case "observe":
         send(manager.observe(key));

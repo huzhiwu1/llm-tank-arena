@@ -20,11 +20,13 @@ import type {
   WallBreakEvent,
   ForfeitEvent,
 } from "../types.ts";
-import { RULES, TICK_MS, ROUND_TICKS } from "../rules.ts";
+import { RULES, TICK_MS } from "../rules.ts";
 
 export interface SimOptions {
   seed: number;
   players: PlayerInfo[];
+  /** 测试/特殊模式可覆盖单局时长（默认 RULES.roundMs；服务端 TANK_ROUND_MS 可调） */
+  roundMs?: number;
 }
 
 const ARENA_W = RULES.arena.width;
@@ -299,6 +301,8 @@ export class Simulation {
   readonly seed: number;
   readonly players: PlayerInfo[];
   readonly walls: Wall[];
+  readonly roundMs: number;
+  readonly roundTicks: number;
   tick: number;
   wallsVersion: number;
 
@@ -311,6 +315,8 @@ export class Simulation {
   endState: SimEndState;
 
   constructor(opts: SimOptions) {
+    this.roundMs = Number.isFinite(opts.roundMs) && (opts.roundMs as number) > 0 ? (opts.roundMs as number) : RULES.roundMs;
+    this.roundTicks = Math.max(1, Math.round((this.roundMs / 1000) * RULES.tickHz));
     this.seed = opts.seed >>> 0;
     this.players = opts.players.map((p) => ({
       seat: p.seat,
@@ -1070,7 +1076,7 @@ export class Simulation {
       reason = "forfeit";
     } else if (aliveCount <= 1) {
       reason = "last_alive";
-    } else if (this.tick >= ROUND_TICKS) {
+    } else if (this.tick >= this.roundTicks) {
       reason = "timeout";
     }
     if (reason) {
@@ -1195,7 +1201,7 @@ export class Simulation {
 
     const snap: SimSnapshot = {
       tick: this.tick,
-      remainingMs: Math.max(0, Math.round(RULES.roundMs - this.tick * TICK_MS)),
+      remainingMs: Math.max(0, Math.round(this.roundMs - this.tick * TICK_MS)),
       wallsVersion: this.wallsVersion,
       tanks,
       bullets,

@@ -1,6 +1,6 @@
 // 规则常量（与 docs/RULES.md 同步）。所有模块只读引用，不在运行时修改。
 
-export const RULES_VERSION = "1.1";
+export const RULES_VERSION = "1.2";
 
 export const RULES = {
   rulesVersion: RULES_VERSION,
@@ -11,6 +11,8 @@ export const RULES = {
   countdownMs: 3000,
   readyTimeoutMs: 30000,
   roundMs: 90000,
+  maxRounds: 3,
+  intermissionMs: 5000,
   maxPlayers: 12,
   minPlayers: 2,
   tank: {
@@ -32,6 +34,16 @@ export const RULES = {
     selfHitBeforeFirstBounce: false,
   },
   wall: { indestructible: true, reflect: "specular" },
+  plan: {
+    maxSteps: 12,
+    stepMinMs: 100,
+    stepMaxMs: 8000,
+    totalMaxMs: 12000,
+    queueMaxSteps: 24,
+    queueMaxMs: 24000,
+    reactionMaxSteps: 2,
+    reactionMaxMs: 2000,
+  },
   command: {
     ttlMsMin: 100,
     ttlMsMax: 8000,

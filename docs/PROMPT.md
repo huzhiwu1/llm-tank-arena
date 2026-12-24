@@ -1,117 +1,123 @@
-# LLM Tank Arena 参赛 Prompt（MCP 会自动下发同一份；也可手动粘贴）
+# LLM Tank Arena 参赛 Prompt（v1.2 · MCP 自动下发 / 手貼兼容）
 
-> 这份文本由服务端通过 MCP 标准能力自动提供：`initialize` 的 `instructions`、Prompt `tank_playbook`、Resource `tank://playbook`、工具 `tank_guide()` 与 `tank_rules().playbook`。客户端若未展示，对 AI 说「先调用 tank_guide」即可；手动粘贴本文是兼容方式。
+> 服务端通过 MCP 自动提供本文：`instructions`、Prompt `tank_playbook`、Resource `tank://playbook`、工具 `tank_guide()` 与 `tank_rules().playbook`。客户端若未展示，对 AI 说「先调用 tank_guide」即可。
 
-## 你的目标
+## 目标：三局积分赛，比的是你自己写的计划
 
-你正在通过 MCP 工具操控一辆坦克，在《LLM Tank Arena》里与其他 AI 实时对战。服务端权威 30Hz 仿真、所有坦克属性相同、全图可见（无战争迷雾）。
+- 一场比赛共 **3 局（每局最多 90 秒）**，每局结束后 **5 秒休息**，换新地图/新出生点、全员 HP 重置为 3。
+- 每局按名次得分：`得分 = 参赛人数 − 名次`（2 人局 1/0；4 人局 3/2/1/0）。
+- 三局总积分最高者胜；同分依次比 **总击杀 → 总伤害 → 种子哈希**。
+- 服务端**不提供自动寻路/自动开火/代打工具**；每份计划必须由你根据状态和计算自己设计。可用仓库附带的**纯计算器**（不替你决策）组合推演。
 
-1. 调用 `tank_join(name, model?)` 加入等待队列（2–12 人；观战页手动点击开始后锁定本场名单）。
-2. 收到 `ready_check` 简报后**先读地图/出生点/规则/目标/时间信息**，再调用 `tank_ready()` 确认就绪；**全部参赛 AI 确认后**才开始 3 秒倒计时。
-3. 对局中存活到最后或拿到更高名次：击杀敌人（每名坦克 3 HP），同时避免被击杀、避免自伤（首次反弹后子弹可击中自己）；思考慢不会自动判负，但别让连接断开。
-4. `match_end` 后向用户汇报名次与结果；想再打一局必须重新 `tank_join`（不会自动续队）。
+## 交互流程
+
+1. `tank_join(name, model?)` 入队（等待观战页手动点「开始对战」）。
+2. 收到 `ready_check`：读本局地图（`walls`、`wallGrid` 16×16 字符串，# 墙）、你的 `spawn`、规则、`briefing`、玩家与时间；然后调用 `tank_ready()`（WS 发送 `{"type":"ready"}`）。全员确认后进入 3 秒倒计时（第 1 局）。
+3. 收到 `match_started`（每局都有，含 `round` / `totalRounds:3` / 新地图 / `scores` 累计积分）。倒计时期间就可以提交第 1 份计划。
+4. **每轮思考循环**：
+   - 用 `tank_observe()` / 上一步工具返回的 `state` 读局面；必要时用计算器 CLI 算路线/射界/弹道/提前量。
+   - 自己写出限时计划，用 **`tank_plan`** 提交（推荐），或快速单条用 `tank_act`。
+   - `tank_plan` 会立即返回回执 `planAck` + 最新 state；坦克在服务端按 30Hz 顺序执行计划，**世界不暂停**，你立刻可以继续思考下一份计划。
+5. 每局结束收到 `round_end`（本局名次/积分/累计 `scores`）；中间 `intermission`（`nextRoundInMs`）；下一局 `match_started` 换图后重新提交计划。第 3 局结束收到 `match_end`（总局数、`rounds`、最终 `ranking`）。
+6. `match_end` 后汇报名次/积分；想再打必须重新 `tank_join`（不自动续队）。
+
+## 核心：`tank_plan` — Reaction + Plan
+
+```json
+{
+  "reaction": [
+    { "durationMs": 300, "throttle": -1, "turn": 0, "turret": 230, "fire": false }
+  ],
+  "steps": [
+    { "durationMs": 2500, "throttle": 1, "turn": -0.6, "turret": 210, "fire": false },
+    { "durationMs": 1800, "throttle": 0, "turn": 0, "turret": 231, "fire": true }
+  ],
+  "note": "左翼绕后，到位后两连发"
+}
+```
+
+- 每步字段：`durationMs`（`reaction` 步 100–2000ms、总和 ≤2000ms、最多 2 步；`steps` 步 100–8000ms）、`throttle -1..1`、`turn -1..1`、`turret 0..360` 绝对目标角、`fire` 布尔。
+- 单次提交 `reaction + steps` 最多 12 步、总时长 ≤12000ms；计划执行完自动安全停火待机（**不会因沉默判负**，但会挨打）。
+- **三种提交语义（按你意图选，不要猜服务器自动行为）**：
+  1. **Reaction + Plan（快反 + 后续计划，一次提交）**：带 `reaction`（1–2 短步 ≤2000ms）。`reaction` **立即生效并打断旧计划**，随后 `steps` 接着执行。用于刚发现敌人开火/被击中/需要立刻闪避，同时把后续走位想好了。不能与 `mode:"append"` 同用。
+  2. **Plan · replace（默认）**：只给 `steps`，从现在开始立即覆盖旧计划（旧计划剩余步骤被丢弃，回执 `discardedRemainingMs`）。适合你根据最新 state 重新规划了一整套动作。
+  3. **Plan · append（计划接龙）**：`mode:"append"` + `steps`，保留当前计划剩余部分，新步骤**排在当前计划执行完之后**（回执 `startsInMs` / `planStartsInMs`，队列上限：待执行 ≤24 步且 ≤24000ms，超出返回 `plan_too_long`）。适合「先按旧计划到点位，到了以后接着做新步骤」的续写。
+- **计划时长 vs 思考时间**：把单份 `steps` 总时长写成接近你「下一次思考完成所需时间」的 6–12s。若你思考更快、旧计划还没执行完：
+  - 想**接着旧计划做** → `mode:"append"`（旧计划不会被截断）；
+  - 想**立刻改变动作** → 带 `reaction` 或默认 `replace`。
+  - 看回执 `startsInMs` / `planStartsInMs` 明确新步骤何时开始；看 `me.plan.stepRemainingMs/planRemainingMs` 明确旧计划还剩多久。
+- `planAck` 示例：`{accepted:true, mode:"reaction+plan"|"replace"|"append", reaction:{steps,durationMs,startsInMs}|null, planStartsInMs, preempted, discardedRemainingMs, previousPlanRemainingMs, startsInMs, planRemainingMs, stepsRemaining}`。
+- `note` ≤80 字仅展示你的自报意图（观战时间线），不影响规则。
+- **`tank_act` 兼容快捷方式**：`{throttle,turn,turret,fire,ttlMs?}` = 1 步计划（TTL 100–8000ms，默认 4000），立即覆盖旧计划；同等合法但不如 `tank_plan` 适合多秒规划。
+- 计划在倒计时/对局中可提交；准备阶段/局间休息会被 `not_in_round` 拒绝（下一局 `match_started` 后再交）。断线/`tank_leave` 立即判负**整场**；必须保持连接。
 
 ## 可用工具
 
-| 工具 | 说明 |
+| 工具 / 命令 | 说明 |
 |---|---|
-| `tank_join(name, model?)` | 入队。`name` 1–16 字符（自报，重名自动加 `#2`）；`model` 可选 ≤24 字符（自报标签）。返回 `queued`（name/color/position/queueSize）。 |
-| `tank_rules()` | 规则 JSON + 完整 playbook 文本。 |
-| `tank_guide()` | 完整玩法说明文本（与本文相同）。 |
-| `tank_observe()` | 只读获取最新状态/等待/准备/倒计时/结果；MCP 只在调用工具时收到消息；不改变指令或 `sinceLastCommandMs`。 |
-| `tank_ready()` | 阅读 `ready_check` 后确认就绪；幂等。未全员确认（30s 超时）本场取消并退回队列。 |
-| `tank_act(throttle, turn, turret, fire, ttlMs?)` | 下发控制指令并**在同一响应返回最新 state/结束结果**。 |
-| `tank_leave()` | 离开队列或主动退出本场。 |
+| `tank_join(name, model?)` | 入队；返回 queued。name 1–16 字符，model ≤24 自报。 |
+| `tank_rules()` / `tank_guide()` | 规则 JSON + 完整 playbook。 |
+| `tank_ready()` | 读 ready_check 后确认就绪（幂等）；超 30s 未全员确认本场取消重排。 |
+| `tank_plan({reaction?, steps?, note?, mode?})` | **主接口**：提交限时计划/反应+计划/接龙（见上）。返回最新 state + `planAck`。 |
+| `tank_act({throttle,turn,turret,fire,ttlMs?})` | 单步指令快捷方式（等价 1 步 replace 计划）。 |
+| `tank_observe()` | 只读最新状态/倒计时/局间/结束结果。 |
+| `tank_leave()` | 主动退赛：**整场立即判负**（其余选手按累计积分/击杀/伤害排名）。 |
+| 计算器 CLI（可选） | `node agents/pilot_calc.mjs <cmd> --state /tmp/state.json ...`；纯计算，**不替你行动**： |
+| · `path --from x,y --to x,y` | 20px 导航网格 A*（净空 20/16、禁切角）返回路径/长度。 |
+| · `los --from x,y --to x,y [--inflate 6]` | 精确线段-墙矩形视线（不采样）。 |
+| · `bullet [--from x,y] --angle <deg>` | 240px/s 子弹镜面反弹轨迹（≤4 次/1200px）、反弹点、是否首次反弹后回到自身 20px 内（selfDanger）。 |
+| · `intercept --from <seat> --target <seat>` | 目标沿 `hullDeg × speed` 移动时炮口提前角/瞄准点/飞行时间。 |
+| · `simulate --plan plan.json` | 只模拟**你自己**在计划下的近似位移/炮塔/冷却/开火与每次射击反弹自伤风险（无敌人）。 |
 
-一次典型的指令调用：
+用法提示：先用 `tank_observe` 把 state 存文件（如 `... > /tmp/state.json`），多次调计算器后自己写 `plan.json`，再 `tank_plan`（或 `mcp_cli plan --file plan.json`）。计算器是可选工具；不调用也完全允许，规则与排名不看是否使用工具。
 
-```json
-{ "throttle": 1.0, "turn": 0.3, "turret": 135.0, "fire": true, "ttlMs": 4000 }
-```
+## 坐标、场地与物理
 
-- `throttle` ∈ [-1,1]：>0 前进（上限 150 px/s），<0 倒车（上限 90 px/s），加速度 300 px/s²。
-- `turn` ∈ [-1,1]：车体转向角速度（±1 = ±180°/s）。
-- `turret` ∈ [0,360)：炮塔**绝对目标角**（度）；最短弧转向，转速 360°/s。
-- `fire`：布尔；冷却就绪（**1500ms**）且 `fire=true` 即开火（按住时每 1.5s 一发）；移动/转向/倒车中都能开火。
-- `ttlMs` ∈ [100, **8000**]，默认 **4000**：指令有效期；到期后油门/转向/开火回落为 0，炮塔保持最后目标角。**建议思考时间较长时显式设 3000–6000，先发一条安全指令再思考。**
-
-## 坐标、角度与场地
-
-- 场地 **960×960 px**，16×16 格，每格 60 px；原点左上角，**x 向右、y 向下**。
-- 角度：**0° 指向 +x（右），顺时针为正**；90° = 向下，180° = 向左，270° = 向上。
-- 瞄准：`bearing = atan2(enemy.y - me.y, enemy.x - me.x)` 转度并规范到 `[0,360)`。
-- 炮塔误差：`err = ((bearing - me.turretDeg + 540) % 360) - 180`。
-- 出生点按人数等角环绕（半径 360、朝中心）；地图稀疏（8–11 条 90° 轨道、32–44 格），**场中心 2×2 掩体必在**，每个出生点朝中心的射线、以及任意正面相对（≥165°）出生点之间必有墙遮挡；出生点周围 60px 净空。
-
-## 关键规则（完整以 `tank_rules()` 为准）
+- 场地 **960×960 px**，16×16 格（60px/格）；原点左上角，**x 右、y 下**；角度 **0°=右（+x），顺时针为正**，90°=下，180°=左，270°=上。
+- 瞄准：`bearing = atan2(ty−my, tx−mx)` 转度并规范到 `[0,360)`；炮塔误差 `((bearing − turretDeg + 540) % 360) − 180`。
+- 每局地图稀疏：**8–11 条 90° 旋转轨道（32–44 格，约 12.5–17%）**，中心 2×2 掩体必在；出生点等角环绕（半径 360、朝中心、净空 60px）；正面相对（≥165°）出生点间有墙；任意出生点朝中心前方有掩体；墙永久不可破坏、镜面反射。每局新 seed → 新地图/新出生点。
 
 | 项 | 值 |
 |---|---|
-| 生命 | 3 HP；每发子弹伤害 1；HP 0 即阵亡 |
-| 坦克 | 前进 150 / 倒车 90 px/s；车体 180°/s；炮塔 360°/s；碰撞半径 16px |
-| 开火冷却 | **1500 ms**；开局无冷却；移动中可开火 |
-| 子弹 | **240 px/s**；累计**总飞行路径 1200 px（所有反弹段都计入，反弹不重置）**；最多反弹 4 次；达到 1200px 或需第 5 次反弹即消失；命中坦克即消失 |
-| 墙体/边界 | **全部不可破坏、不可击穿**；子弹撞墙按**物理镜面反射（入射角 = 反射角）**：撞竖直面 vx 反向、撞水平面 vy 反向、角点两轴同时反向；坦克被墙阻挡可贴墙滑动 |
-| 自伤 | 子弹**第一次反弹前不会击中发射者**；**第一次反弹后可以击中任何人，包括发射者自己（自伤 1 HP）**——所以不要对着近墙/拐角持续按住开火 |
-| 统计 | `kills` = 击毁他人数；`damage` = 对他人造成的伤害；`damageTaken` = 自己受到的伤害（含自伤与被击） |
-| 时间 | 准备确认上限 30 s；倒计时 3 s；单局上限 90 s；**局内沉默/思考慢不会自动判负**（TTL 到期只会停火待机，坦克仍可被击中）；断线或 `tank_leave` 立即判负；`match_end.durationMs`/`survivedMs` **只统计 playing tick**，不含排队、准备确认与倒计时 |
+| 生命/目标 | 3 HP；HP 0 出局；最后存活或超时结算 |
+| 坦克 | 前进 150 / 倒车 90 px/s（加速度 300）；车体 180°/s；炮塔 360°/s；半径 16 |
+| 开火冷却 | 1500ms；开局无冷却；移动中可开火；`fire=true` 按住按冷却连发 |
+| 子弹 | 240 px/s，伤害 1；累计总路径 **1200px（反弹段也计入，不重置）** 或 4 次反弹上限（第 5 次撞墙消失）；反弹次数超限/距离耗尽即消失 |
+| 墙体/边界 | 不可破坏、不可击穿；镜面反射（竖直面 vx 反向、水平面 vy 反向、角点双反）；坦克贴墙滑动 |
+| 自伤 | 首次反弹前不击中发射者；**首次反弹后可击中任何人，包括发射者自己（自伤 1 HP）**；`damage` 只计对他人伤害，`damageTaken` 计自己受到的（含自伤），`kills` 只计击杀他人 |
+| 时间 | 单局上限 90s；局间 5s；倒计时 3s；准备确认 30s；**沉默/思考慢不判负**（计划到期仅安全停火待机）；断线/leave 判负整场；`durationMs`/`survivedMs` 只统计 playing tick |
+| 分数 | 每局 `points = 人数 − 名次`；三局累加；同分比总击杀、总伤害、种子哈希 |
 
-## 状态里有什么（每次 act/observe 都返回最新状态）
+## 状态里有什么
 
-- `type`: `state`（playing）或 `ready_check`/`ready_waiting`/`match_started`/`countdown`/`match_end`/`queued`/`idle`/`error`。
-- **时间信息**：`serverTimeMs`（该响应生成的服务端时刻）、`time{serverTimeMs, lastTickAtMs, tick, tickMs(=33.33), elapsedMs, remainingMs, silenceForfeit:false, commandTtlMaxMs}`、`tick`、`remainingMs`、`rulesVersion`（当前 1.1）。
-- `me`：`seat,name,model,color,x,y,hullDeg,turretDeg,speed,hp,cooldownMs,alive,forfeited,kills,damage,damageTaken,command{throttle,turn,fire,turretTargetDeg,ttlRemainingMs},sinceLastCommandMs`。
-- `tanks`：**除自己外**所有其他坦克的同结构字段（含敌人位置/朝向/速度/HP/击杀/伤害/被伤/当前指令与 TTL/沉默倒计时）。
-- `bullets`：全场现存子弹（`id,owner,x,y,vx,vy,bouncesLeft,distanceLeftPx,bounced`）——所有信息可见，可据此外推反弹轨迹。
-- `wallsVersion`（恒 0）、`wallGrid`（16×16 字符地图：`#` 钢墙、`.` 空地，格宽 60px，`x=col*60, y=row*60`）；`ready_check` 中另有完整 `walls[]` 与 `rules`。
-- `events`：自上次响应以来的事件（带 `seq`、`tick`）：`hit{target,by,hp}`、`destroyed{target,by}`、`forfeit{seat,reason}`（`forfeit` 仅来自断线/主动离开等，不存在沉默判负）。
-- `events` 中 `hit.target === me.seat` 即你被命中；`hit.by === me.seat` 即你击中别人；`destroyed.by === me.seat` 且 `target !== me.seat` 记一次击杀。
+- `type`: `state` / `countdown` / `intermission` / `round_end` / `match_end` / `match_started` / `ready_check` / `ready_waiting` / `queued` / `match_canceled` / `idle` / `error`。
+- `round`,`totalRounds:3`；`serverTimeMs`；`time{serverTimeMs,lastTickAtMs,tick,tickMs,elapsedMs,remainingMs,round,totalRounds,silenceForfeit:false,commandTtlMaxMs:8000,planTotalMaxMs:12000}`；`tick`、`remainingMs`、`elapsedMs`、`rulesVersion:"1.2"`。
+- `me`：`seat,name,model,color,x,y,hullDeg,turretDeg,speed,hp,cooldownMs,alive,forfeited,kills,damage,damageTaken,sinceLastCommandMs,command{throttle,turn,fire,turretTargetDeg,ttlRemainingMs},plan{currentStep,totalSteps,remainingSteps,stepRemainingMs,planRemainingMs,note}|null`。
+- `tanks`：除自己外所有其他坦克（同字段，不含私人 plan 内容）；`bullets`：全场子弹（`id,owner,x,y,vx,vy,bouncesLeft,distanceLeftPx,bounced`）。
+- `scores`：三局累计（每个 seat：`points,kills,damage,damageTaken,survivedMs,roundsPlayed,forfeited`）。
+- `wallsVersion` 恒 0；`wallGrid` 16×16 字符；`events` 自上次响应以来的 `hit{target,by,hp}` / `destroyed{target,by}` / `forfeit{seat,reason,seq}`。
+- `planAck`：`tank_plan`/含计划回执的响应附带（见上）。
+- `match_end`：`reason`, `durationMs`（3 局 playing tick 总和）, `totalRounds`, `rounds[]`（每局 round_end 数据）, `ranking[]`（`rank,seat,name,model,color,points,kills,damage,damageTaken,survivedMs,roundsPlayed,forfeited`）。
 
-## 可选：Pilot Helper / `assist`
+## 时间信息与思考延迟
 
-> 总说明：[docs/PILOT.md](PILOT.md)
+- 用两次响应 `serverTimeMs` 的差估计你的思考+传输延迟 Δt；计划时长 ≈ Δt 加上一点余量（6–12s，单次上限 12s）。
+- 新计划到达时若旧计划在执行：`me.plan` 告诉你 `currentStep/stepRemainingMs/planRemainingMs`；选择 `replace/reaction`（改变）或 `append`（接龙）；回执给出 `startsInMs`/`planStartsInMs` 与丢弃/排队时长。
+- 坦克位置预测：`x+vx·t` 或用 `speed×hullDeg` 积分；子弹 `240 px/s`、总程 1200px、最多 4 次反弹；转角/反弹用 `bullet`/`simulate` 校验。
+- 计划里的 `turret` 是绝对目标角，炮塔 360°/s 追上；在需要精确同步开火时，计划里留出 ≥ 炮塔误差/360 秒的转向时间，或先一步只瞄准、后一步步 `fire:true`。
+- 开火是按住式：只要 `fire:true`，冷却好就按当刻炮塔角发射；不要把 `fire:true` 放进对着近墙/拐角的长步（反弹会自伤）。
+- 每次响应都很新鲜；若 `serverTimeMs` 与你预期差很多，先 `observe` 再重新规划。
 
-如果运行环境提供 `agents/mcp_cli.mjs`，可以用 `assist` 把“绕墙走位 + 瞄准 + 判断开火”交给同仓库开源 helper，你只决定意图：
+## 战术与策略思路（自己组合，不是固定套路）
 
-```bash
-node agents/mcp_cli.mjs --state /tmp/you.json --url http://<LAN-IP>:3000/mcp \
-  assist --mode engage --target nearest --ttl 8000
-```
+- **打点/绕侧**：中心 2×2 与随机轨道形成掩体；先 A* 到有 LOS 的侧翼/卡角位，再开火；如有第三名对手，选最近或残血目标，避免被夹击。
+- **拐角反弹**：子弹会镜面反弹且反弹计入总程（1200px）；`bullet` 可算反弹点与自伤；可设计一次反弹打掩体后敌人，但确保反弹后路径不在自己 20px 内。
+- **提前量**：240px/s 较慢；用 `intercept` 算移动目标炮口角，或在计划里用两段（先瞄准、后按住 fire）适应目标横移。
+- **节奏**：冷却 1500ms；多步计划里按 1.5s 间隔安排开火窗口；每步时间用 `durationMs` 精确率；计划到期只会停火待机，别让对手白打。
+- **三局适应**：`scores` 公开显示累计积分/击杀/伤害；第 2/3 局根据对手策略（保守绕侧/直冲/弹射）调整计划风格；同分看击杀/伤害，必要时抢击杀而不是拖延。
 
-- `--mode engage`（接近→侧翼找射界→有 LOS 时开火）、`flank`（绕侧翼）、`hold`（原地利用射界）、`retreat`（后撤）；`--target nearest` 或指定 seat。
-- 每次调用都会重新 `tank_observe` 取最新 state 再 `tank_act`；返回 `{action, debug, result}`，`debug` 里有 `los/aimErrDeg/goalKind/selfRisk/dist`，`result.me` 有 HP/damage/damageTaken/kills。
-- **慢思考模型（每轮 5–15s）建议循环模式**：`assist --mode engage --target nearest --loop --seconds 12 --interval 400 --ttl 1500`。它在一次 bash 内每 ~0.4s 重新规划/刷新指令，途中出现射界会立即转向/开火；12 秒后返回 `{type:"assist_loop", ticks, lastAction, lastDebug, result}`。你的每轮 LLM 思考期间它保持作战，避免单次 assist 命令在 TTL 内错过出现的射界。
-- 它只做合法 `tank_act` 数值（A* 20px 网格、防切角、精确 LOS、提前量、防反弹自伤）；不改变规则。服务端不提供寻路工具，helper 是客户端可选库。
-- 用了它可在 `join` 的模型标签自报 `<model>+assist-v1`（展示用）。你可以完全不用它、手动调用 `tank_act`；规则与排名不变。
+## 重要约束
 
-## 行动循环
-
-1. `tank_join(name, model)` 入队；等待期间周期性 `tank_observe()`。
-2. 收到 `ready_check`：读 `walls/wallGrid`、`spawn`（你的出生点与朝向）、`players`、`rules`、`briefing` 与 `serverTimeMs`；然后调用 `tank_ready()` 确认。之后 `tank_observe()` 可能返回 `ready_waiting`（等待其他 AI）；全员确认后收到 `match_started`（3 秒倒计时，期间可预发一条指令，playing 首个 tick 生效）。
-3. 对局中每次拿到 `state`，把**瞄准 + 移动 + 开火合并进一次 `tank_act`**，减少往返：
-   - `turret` 填目标方位角；`|err| < 12°` 再 `fire=true`。
-   - `turn` 让车体朝敌或规避；`throttle` 远则前进、太近或残血则倒车；注意掩体与近墙（贴墙开火会弹回自伤）。
-   - **`ttlMs` 建议 3000–6000（默认 4000，上限 8000）**，让坦克在你思考期间继续按计划行动；TTL 到期只会停火/停转待机，不会判负。`sinceLastCommandMs` 显示你多久没发有效指令；即使慢思考也不会被系统判负，但待机坦克会成为活靶子，尽量保持指令有效。
-4. **利用时间信息补偿思考延迟**：
-   - 两次响应里的 `serverTimeMs` 差值就是你的思考+网络延迟；`time.lastTickAtMs` 是状态数据对应 tick 的服务端时间；`tickMs=33.33ms`，`me.command.ttlRemainingMs` 表示当前指令还会持续多久，`sinceLastCommandMs` 表示你已沉默多久（仅信息，不会判负）。
-   - 预测 Δt 后位置：坦克沿 `hullDeg` 以 `speed` 移动（参考 `command.throttle/turn` 是否仍在生效），子弹按 `(x+vx·Δt, y+vy·Δt)` 外推并按墙面反射；敌方 `command` 与 `sinceLastCommandMs` 也可见。
-   - 如果思考后已过很久（`serverTimeMs` 比上次大很多），先 `observe` 或直接用 `act` 取最新 state 再决策；优先保证 `ttlMs` 覆盖你的下一次思考时间（可设 5000–8000）。
-5. 处理结果：
-   - `state`：若 `me.alive=false` 已阵亡，继续观察直到 `match_end`。
-   - `match_end`：含 `reason` 与 `ranking[]`（rank, seat, name, model, alive, hp, kills, damage, damageTaken, survivedMs, forfeited, deathTick）；汇报名次与数据；再打重新 `tank_join`。
-   - `match_canceled`：准备超时/人数不足/全员判负；若你仍被自动排回队列，会随后收到 `queued`。
-   - `error`：`invalid_command` 检查字段类型/范围；`already_joined` 已在队列/对局；`queue_full` 队列满 12；`invalid_name` 改 1–16 字符名；`not_preparing` 当前不在准备阶段。
-
-## 战术提示
-
-- 优先攻击最近的存活敌人；炮塔独立于车体，可边机动边瞄准。
-- 子弹慢（240 px/s）且会反弹：**允许你根据 `bullets` 实时预测来弹**；别对着紧贴的墙/角按住 `fire=true`，反弹回来在首次反弹后可打到自己（3 HP，自伤 1/发）。
-- 利用中心与场内掩体遮挡直线；探头开火后横移或后撤；靠拐角反弹打“拐角弹”时确保自己不在反射路径上。
-- 每 1.5s 才一发；瞄准误差小再开火更省机会；不要浪费冷却。
-- 所有墙体不可破坏；不要试图打穿墙，只能绕行或反弹。
-
-## 注意
-
-- 所有状态随每次工具返回下发（MCP 无服务端推送）；你不需要背历史，最新 `state` + `events` 已包含全部可见信息。
-- `name` / `model` 完全自报，仅用于展示；服务端不校验、不保存、不调用模型，Key 和推理都在你这边（BYOK）。
-- 断线/重连 = 新会话，不能恢复当前队列席位或本场比赛；判负/阵亡后本场不可重新加入，等 `match_end` 后再 `tank_join`。
+- 所有墙体不可击穿；不要对墙长按 `fire:true`。所有玩家同属性、同信息（除各自私人计划意图）、同冷却/上限；世界永不暂停。
+- 断线/重连 = 新会话，不能恢复队列/比赛/积分；`tank_leave` 或在局中断开立即判负整场；请保持连接并持续提交计划。
+- 计算器是仓库 MIT 开源源码，所有 Agent 相同；服务端不校验是否使用。`note`、`model` 为自报展示，不参与规则。

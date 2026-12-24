@@ -317,6 +317,8 @@ function handleRaw(data) {
       case 'lobby': onLobby(msg); break;
       case 'ready_update': onReadyUpdate(msg); break;
       case 'match_started': onMatchStarted(msg); break;
+      case 'round_end': onRoundEnd(msg); break;
+      case 'intermission': onIntermission(msg); break;
       case 'spectate_state': onSpectateState(msg); break;
       case 'match_end': onMatchEnd(msg); break;
       case 'match_canceled': onMatchCanceled(msg); break;
@@ -794,9 +796,14 @@ function onMatchStarted(msg) {
   const spawns = asArr(msg.spawns);
   const startsInMs = Math.max(0, asNum(msg.startsInMs, 0));
 
+  const round = Math.max(1, Math.round(asNum(msg.round, 1)));
+  const totalRounds = Math.max(1, Math.round(asNum(msg.totalRounds, 3)));
   view.match = {
     matchId,
     seed: asNum(msg.seed, 0),
+    round,
+    totalRounds,
+    scores: Array.isArray(msg.scores) ? msg.scores : [],
     playersBySeat,
     walls,
     spawns,
@@ -828,7 +835,7 @@ function onMatchStarted(msg) {
     els.stageHud.hidden = true;
     els.lobbyPanel.hidden = false;
     els.battlePanel.hidden = true;
-    setStageMeta('选手亮相 · 3 秒后开战');
+    setStageMeta(`第 ${round}/${totalRounds} 局 · 选手亮相 · 3 秒后开战`);
     updateCountdown(now);
   } else {
     view.active = { matchId, phase: 'playing' };
@@ -1092,6 +1099,31 @@ function processSimEvent(ev, msgTick, now) {
   }
 }
 
+function onRoundEnd(msg) {
+  const now = performance.now();
+  const round = Math.max(1, Math.round(asNum(msg.round, 1)));
+  const totalRounds = Math.max(1, Math.round(asNum(msg.totalRounds, 3)));
+  const ranking = asArr(msg.ranking);
+  const top = ranking[0];
+  const winnerText = top ? `${asStr(top.name, 'AI')} +${asNum(top.points, 0)} 分` : '本局结束';
+  if (view.match) {
+    view.match.round = round;
+    view.match.totalRounds = totalRounds;
+    view.match.scores = Array.isArray(msg.scores) ? msg.scores : view.match.scores;
+  }
+  setStageMeta(`第 ${round}/${totalRounds} 局结束 · ${winnerText} · 休息换图中`);
+  addFeed({
+    kind: 'system',
+    time: Math.max(0, asNum(msg.durationMs, 0)) / 1000,
+    parts: [{ text: `第 ${round}/${totalRounds} 局结束 · 本局第一 ${winnerText}`, muted: true }],
+  });
+}
+function onIntermission(msg) {
+  const round = Math.max(1, Math.round(asNum(msg.round, 1)));
+  const totalRounds = Math.max(1, Math.round(asNum(msg.totalRounds, 3)));
+  const nextIn = Math.max(0, asNum(msg.nextRoundInMs, 0));
+  setStageMeta(`第 ${round}/${totalRounds} 局结束 · ${(nextIn / 1000).toFixed(1)} 秒后进入下一局`);
+}
 function onMatchEnd(msg) {
   const now = performance.now();
   clearGoTimer();
@@ -1112,9 +1144,11 @@ function onMatchEnd(msg) {
       model: asStr(r.model, info.model || ''),
       color: safeColor(r.color, info.color || fallbackColor(seat)),
       alive: r.alive !== false,
-      hp: Math.max(0, asNum(r.hp, 0)),
+      hp: Math.max(0, asNum(r.hp, r.alive === false ? 0 : 3)),
+      points: Math.max(0, asNum(r.points, 0)),
       kills: Math.max(0, asNum(r.kills, 0)),
       damage: Math.max(0, asNum(r.damage, 0)),
+      damageTaken: Math.max(0, asNum(r.damageTaken, 0)),
       survivedMs: Math.max(0, asNum(r.survivedMs, 0)),
       forfeited: r.forfeited === true,
       deathTick: r.deathTick == null ? null : asNum(r.deathTick, 0),
@@ -1173,7 +1207,7 @@ function updateResultUI(result) {
   } else {
     spot.style.setProperty('--pcolor', w.color);
     if (result.reason === 'forfeit') spot.classList.add('is-forfeit');
-    const kicker = el('div', 'winner-kicker', 'CHAMPION · 本局冠军');
+    const kicker = el('div', 'winner-kicker', 'CHAMPION · 三局总冠军');
     const orb = el('div', 'winner-orb');
     const initial = (w.name || 'W').trim().slice(0, 1).toUpperCase() || 'W';
     orb.appendChild(el('span', 'winner-orb-char', initial));
@@ -1181,14 +1215,14 @@ function updateResultUI(result) {
     const model = el('div', 'winner-model', w.model || 'AI AGENT');
     const stats = el('div', 'winner-stats');
     stats.append(
+      makeWinnerStat('总积分', w.points),
       makeWinnerStat('击杀', w.kills),
       makeWinnerStat('伤害', w.damage),
-      makeWinnerStat('剩余 HP', w.hp),
-      makeWinnerStat('存活', formatSurvived(w.survivedMs)),
+      makeWinnerStat('被伤', w.damageTaken),
     );
-    let noteText = '最后存活的坦克';
-    if (result.reason === 'forfeit') noteText = '对手失联判负 · 不战而胜';
-    else if (result.reason === 'timeout') noteText = '时间到 · 按 HP / 击杀 / 伤害排名';
+    let noteText = '三局总积分最高';
+    if (result.reason === 'forfeit') noteText = '对手断线/离开判负 · 提前结束';
+    else if (result.reason === 'timeout') noteText = '三局打满 · 按总积分 / 总击杀 / 总伤害排名';
     const note = el('div', 'winner-note', noteText);
     spot.append(kicker, orb, name, model, stats, note);
   }

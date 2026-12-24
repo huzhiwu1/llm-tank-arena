@@ -11,9 +11,9 @@
 //   join --name <name> [--model <m>]  调用 tank_join
 //   observe                           调用 tank_observe
 //   ready [--timeout 60]              调用 tank_ready 确认就绪，并自动阻塞到 playing 的第一个 state（或 match_end）
-//   assist [--mode engage|flank|hold|retreat] [--target nearest|<seat>] [--ttl 8000] [--fire-deg 10] [--dry-run] [--full]
-//                                     可选客户端辅助：observe 最新 state → pilot_helpers 计算（A*/LOS/瞄准/防自伤）→ tank_act 一次
-//          [--loop --seconds 12 --interval 400]   单次 bash 内循环 observe→plan→act（LLM 慢思考时保持走位/开火，默认 --ttl 1500）
+//   plan --file <plan.json>            提交限时计划（tank_plan）：{reaction?:[[step...]], steps?:[[step...]], note?, mode?:"replace"|"append"}
+//                                     每步 {durationMs,throttle,turn,turret,fire}；reaction ≤2 步/≤2000ms 立即打断；steps 单次总时长≤12000ms
+//                                     默认 replace 覆盖旧计划；append 接在当前计划后（队列≤24 步/≤24000ms）；注意：不是自动代打，计划内容由 LLM 自己写
 //   wait [--timeout 120] [--interval 500]   轮询 tank_observe，直到返回 ready_check/state/match_end/match_canceled（或超时）
 //   act --throttle <n> --turn <n> --turret <deg> --fire <true|false> [--ttl 1500]
 //                                     调用 tank_act；打印返回的状态 JSON
@@ -24,7 +24,6 @@
 
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { planAssistedAct, clamp } from "./pilot_helpers.mjs";
 
 const PROTOCOL_VERSION = "2025-06-18";
 
@@ -240,56 +239,6 @@ function compactAssistResult(result, full) {
   return result;
 }
 
-async function assistOnce(opts) {
-  const observedText = await callTool("tank_observe", {});
-  let observed;
-  try {
-    observed = JSON.parse(observedText);
-  } catch {
-    return { done: false, out: observedText };
-  }
-  if (!observed || observed.type !== "state") {
-    const done = !!(observed && ["match_end", "match_canceled", "error"].includes(observed.type));
-    return { done, out: observed };
-  }
-  if (!observed.me || observed.me.alive === false) {
-    return {
-      done: true,
-      out: { type: "assist_skipped", reason: "dead", me: summarizeMe(observed.me) },
-    };
-  }
-  const plan = planAssistedAct(observed, {
-    mode: opts.mode,
-    target: opts.target,
-    ttlMs: opts.ttlMs,
-    fireDeg: opts.fireDeg,
-  });
-  if (opts.dryRun) {
-    return {
-      done: true,
-      out: { type: "assist_plan", action: plan.action, debug: plan.debug, me: summarizeMe(observed.me) },
-    };
-  }
-  const actedText = await callTool("tank_act", plan.action);
-  let result;
-  try {
-    result = JSON.parse(actedText);
-  } catch {
-    return { done: false, out: { type: "assist", action: plan.action, debug: plan.debug, raw: actedText } };
-  }
-  const finished =
-    result && ["match_end", "match_canceled", "error"].includes(result.type);
-  return {
-    done: finished,
-    out: {
-      type: "assist",
-      action: plan.action,
-      debug: plan.debug,
-      result: compactAssistResult(result, opts.full),
-    },
-  };
-}
-
 async function main() {
   switch (command) {
     case "init": {
@@ -353,52 +302,17 @@ async function main() {
       }
       throw new Error(`ready timed out waiting for playing state after ${timeoutMs}ms (ack=${JSON.stringify(firstMsg)})`);
     }
-    case "assist": {
-      const mode = String(args.mode || "engage").toLowerCase();
-      if (!["engage", "flank", "hold", "retreat"].includes(mode)) {
-        throw new Error(`invalid --mode ${mode}; use engage|flank|hold|retreat`);
+    case "plan": {
+      let plan;
+      if (typeof args.file === "string") {
+        plan = JSON.parse(readFileSync(args.file, "utf8"));
+      } else if (typeof args.json === "string") {
+        plan = JSON.parse(args.json);
+      } else {
+        throw new Error("usage: plan --file <plan.json> | --json '<plan JSON>'");
       }
-      const targetRaw = args.target === undefined || args.target === "true" ? "nearest" : String(args.target);
-      const target = targetRaw === "nearest" ? "nearest" : Number(targetRaw);
-      if (target !== "nearest" && !Number.isFinite(target)) throw new Error(`invalid --target ${targetRaw}`);
-      const loop = args.loop === "true" || args.loop === true;
-      const dryRun = args["dry-run"] === "true" || args["dry-run"] === true;
-      const full = args.full === "true" || args.full === true;
-      const fireDeg = num(args["fire-deg"], 10);
-      const ttlDefault = loop ? 1500 : 8000;
-      const ttlMs = num(args.ttl, ttlDefault);
-      if (!loop || dryRun) {
-        const r = await assistOnce({ mode, target, ttlMs, fireDeg, dryRun, full });
-        console.log(typeof r.out === "string" ? r.out : JSON.stringify(r.out));
-        break;
-      }
-      const seconds = clamp(num(args.seconds, 12), 1, 60);
-      const intervalMs = clamp(num(args.interval, 400), 100, 3000);
-      const deadline = Date.now() + seconds * 1000;
-      let ticks = 0;
-      let last = null;
-      while (Date.now() < deadline) {
-        const r = await assistOnce({ mode, target, ttlMs, fireDeg, dryRun: false, full });
-        ticks += 1;
-        last = r.out;
-        if (r.done) break;
-        if (!last || last.type !== "assist") break; // ready_check/queued/countdown/etc: stop, let caller handle
-        const rem = deadline - Date.now();
-        if (rem <= 0) break;
-        await new Promise((res) => setTimeout(res, Math.min(intervalMs, rem)));
-      }
-      const outObj =
-        last && typeof last === "object"
-          ? {
-              type: "assist_loop",
-              ticks,
-              seconds: Math.round(seconds),
-              lastAction: last.action ?? null,
-              lastDebug: last.debug ?? null,
-              result: last.result ?? last,
-            }
-          : { type: "assist_loop", ticks, seconds: Math.round(seconds), result: last };
-      console.log(JSON.stringify(outObj));
+      const out = await callTool("tank_plan", plan);
+      console.log(out);
       break;
     }
     case "wait": {
@@ -416,7 +330,7 @@ async function main() {
           console.log(text);
           return;
         }
-        if (msg && ["ready_check", "state", "match_end", "match_canceled", "error"].includes(msg.type)) {
+        if (msg && ["ready_check", "round_end", "state", "match_end", "match_canceled", "error"].includes(msg.type)) {
           console.log(text);
           return;
         }
