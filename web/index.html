@@ -179,7 +179,25 @@
     </main>
   </div>
 
-  <div class="result-overlay" id="resultOverlay" hidden>
+  <div id="roundBreak" class="round-break" hidden>
+  <div class="rb-card">
+    <div class="rb-kicker">ROUND BREAK · 局间准备</div>
+    <div id="rbTitle" class="rb-title">第 1 局结束</div>
+    <div class="rb-grid">
+      <div class="rb-col">
+        <div class="rb-label">本局积分</div>
+        <div id="rbRank" class="rb-rank"></div>
+      </div>
+      <div class="rb-col rb-map-col">
+        <div class="rb-label">下一局地图预览</div>
+        <canvas id="rbPreview" width="200" height="200"></canvas>
+        <div id="rbPlan" class="rb-plan"></div>
+      </div>
+    </div>
+    <div id="rbHint" class="rb-hint">下一局 3 秒倒计时准备中…</div>
+  </div>
+</div>
+<div class="result-overlay" id="resultOverlay" hidden>
     <div class="result-card" role="dialog" aria-label="对局结果">
       <div class="result-head">
         <div>

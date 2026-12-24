@@ -1,4 +1,4 @@
-> **v1.3 更新（现行）**：三局积分赛（3×≤90s，局间 5s，名次分人数−名次，同分总击杀→总伤害→种子哈希）；`tank_plan` 限时计划（reaction ≤2 步/2s 立即打断，steps 默认 replace / 可 append ≤32 步/48s，单次 ≤16 步/45s）；`planAck`、`me.plan`、`round_end`/`intermission`、`match_end.rounds/ranking(points…)`；**无 `assist`/自动走位工具**，仅纯计算器 `agents/pilot_calc.mjs`（path/los/bullet/intercept/simulate）；当前 `RULES_VERSION="1.2"`；断线/leave 判负整场。以下旧正文中与新版冲突的“单局 90s / rulesVersion 1.1 / assist”等以本横幅与 `docs/PROMPT.md`、`docs/PILOT.md` 为准。
+> **v1.3 更新（现行）**：三局积分赛（3×≤180s，局间 5s，名次分人数−名次，同分总击杀→总伤害→种子哈希）；`tank_plan` 限时计划（reaction ≤2 步/2s 立即打断，steps 默认 replace / 可 append ≤32 步/48s，单次 ≤16 步/45s）；`planAck`、`me.plan`、`round_end`/`intermission`、`match_end.rounds/ranking(points…)`；**无 `assist`/自动走位工具**，仅纯计算器 `agents/pilot_calc.mjs`（path/los/bullet/intercept/simulate）；当前 `RULES_VERSION="1.2"`；断线/leave 判负整场。以下旧正文中与新版冲突的“单局 180s / rulesVersion 1.1 / assist”等以本横幅与 `docs/PROMPT.md`、`docs/PILOT.md` 为准。
 
 # 工程契约（供并行开发对齐）
 
@@ -161,7 +161,7 @@ export class Simulation {
 - 手动开始：`POST /api/start` 或 spectator WS `{"type":"start"}` → 仅当 `!activeMatch && queue.length >= 2` 成功；锁定当前队列**全部**成员（2–12）；`seed` 随机 uint32；构造 `Simulation`（players 按 seat）；进入 **preparing** 阶段：向每个参赛会话下发 `ready_check`（WS 推送；MCP 首次 `tank_observe`/`tank_ready` 返回；头盔含地图 walls/wallGrid、规则、出生点、目标、时间与 30s 截止），向旁观者广播 `ready_update`；每个 AI 调用 `tank_ready()`（WS `{"type":"ready"}`）确认；**全员确认后**才进入 3s countdown（`match_started` 带 `startsInMs`），期间可预发命令直接 `sim.applyCommand`；倒计时结束进入 playing，30Hz `sim.step()`；每 2 tick 推送状态；对局结束（`sim.step().ended` 或 forfeit 后 `getEnd()`）按 reason 发 `match_end`/`match_canceled`，把参与者会话置 idle 并丢弃 pending result（结果对象保留 15s 供新旁观者；同时立即广播），清理 activeMatch；**不自动续队**。准备阶段离开/断开：`sim.forfeitSeat`；不足 2 名未判负者取消本场（`not_enough_players`）并把在线剩余者退回等待队列；30s 未全员 ready 取消并重排（`ready_timeout`）。
 - 倒计时期间参赛者离开/断开：从该场移除并 `sim.forfeitSeat(seat,"disconnect")`；若剩余非判负者人数 <2（用 `sim.getEnd()` 判断）→ 取消本场：发 `match_canceled{reason:"not_enough_players"}`，把仍在线且未判负的参赛者按原入队顺序追加到等待队列末尾（广播 lobby 与 queued 给 WS；MCP 在下次调用返回 `queued`）。若 ≥2 → 继续倒计时（场上出现已判负坦克，按规则结束判定会自然处理；但取消条件仅看未判负人数）。
 - 对局中 WS 断开/leave → `sim.forfeitSeat`；随后若 `sim.getEnd().ended` → 立即结束本场并广播/通知，否则继续 tick。
-- 模拟循环：`setInterval` 30Hz（可用 `setTimeout` 递归补偿，避免漂移；简单 `setInterval` 即可）。测试时可注入 `start()` 后等待真实时间（倒计时 3s、局 90s 对测试太慢）：测试可通过 `POST /api/start` 正常开始但需等 3s；可接受（e2e 测试等待 3-4s）。也可以提供仅测试用环境变量 `TANK_FAST=1` 将倒计时/判负/局时缩短？**不要改变规则**；e2e 测试就直接等 3s 倒计时、并让智能体把对手打死（几秒内），不必等 90s。禁用任何跳过倒计时的接口。
+- 模拟循环：`setInterval` 30Hz（可用 `setTimeout` 递归补偿，避免漂移；简单 `setInterval` 即可）。测试时可注入 `start()` 后等待真实时间（倒计时 3s、局 180s 对测试太慢）：测试可通过 `POST /api/start` 正常开始但需等 3s；可接受（e2e 测试等待 3-4s）。也可以提供仅测试用环境变量 `TANK_FAST=1` 将倒计时/判负/局时缩短？**不要改变规则**；e2e 测试就直接等 3s 倒计时、并让智能体把对手打死（几秒内），不必等 180s。禁用任何跳过倒计时的接口。
 - 内存回收：结果保留 15s（`setTimeout` clear）；MCP 空闲 60s 回收；空闲 WS 会话保留（可再次 join）；无 DB、无文件写入。
 - 启动日志：打印 Local 与 LAN 地址（遍历 `os.networkInterfaces()` 的 IPv4 非内部地址）+ MCP URL + 观战 URL。`/api/rules` 与 `RULES` 常量为准。
 

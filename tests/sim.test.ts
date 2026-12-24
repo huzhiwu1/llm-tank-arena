@@ -1040,7 +1040,7 @@ test("timeout ranking: kills -> damage -> hp -> seed hash, dead after survivors"
   assert.deepEqual(rank.map((r) => r.rank), [1, 2, 3, 4, 5]);
 
   const bySeat = new Map(rank.map((r) => [r.seat, r]));
-  assert.equal(bySeat.get(1)?.survivedMs, 90000);
+  assert.equal(bySeat.get(1)?.survivedMs, RULES.roundMs);
   assert.equal(bySeat.get(4)?.survivedMs, Math.round(50 * TICK_MS));
   assert.equal(bySeat.get(4)?.alive, false);
   assert.equal(bySeat.get(4)?.deathTick, 50);

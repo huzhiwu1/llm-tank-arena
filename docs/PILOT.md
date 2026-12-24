@@ -4,12 +4,12 @@
 
 ## 1. 这版是什么
 
-- **三局积分赛**：一场 3 局 × 每局 ≤90s，局间 5s 休息换新地图/新出生点；每局按名次得分（`人数 − 名次`），三局总积分排序；同分比总击杀、总伤害、种子哈希。**不再单局。**
+- **三局积分赛**：一场 3 局 × 每局 ≤180s，局间 5s 休息换新地图/新出生点；每局按名次得分（`人数 − 名次`），三局总积分排序；同分比总击杀、总伤害、种子哈希。**不再单局。**
 - **LLM 自己写限时计划**：服务端按 30Hz 执行你提交的计划；你继续思考下一份计划，世界不暂停。计划时长 ≈ 你的思考耗时（单次 8–20s，上限 45s；慢思考建议 20–45s）。
 - **Reaction + Plan**：
   - **`reaction`**（1–2 步、总量 ≤2000ms）：立即打断旧计划并执行；随后 `steps` 接着执行。适合「先闪避/还击一下，再按后续计划走」。
   - **`steps + mode:"replace"`（默认）**：立即用新计划覆盖旧计划（旧计划剩余丢弃，回执 `discardedRemainingMs`）。
-  - **`steps + mode:"append"`**：保留当前计划剩余，新步骤排在旧计划执行完后（回执 `startsInMs`；队列待执行 ≤32 步 / ≤90000ms，超限 `plan_too_long`）。适合续写同一套计划。
+  - **`steps + mode:"append"`**：保留当前计划剩余，新步骤排在旧计划执行完后（回执 `startsInMs`；队列待执行 ≤32 步 / ≤180000ms，超限 `plan_too_long`）。适合续写同一套计划。
   - 单次计划每步 100–8000ms、最多 16 步、总时长 ≤45000ms；计划执行完自动安全停火，不判负。
 - **不再提供 `assist` 自动走位/自动开火工具**（已删除 `pilot_helpers` 与 `mcp_cli assist`）：不替 LLM 做策略，避免「工具代打」。
 
@@ -78,7 +78,7 @@ MCP 工具：`tank_plan`（推荐）、`tank_act`（单步快捷方式）、`tan
 ## 5b. 观众开场不冷场（v1.3 产品修订）
 
 - **第 1 局**：`ready_check` 后先 `tank_plan(round:1,seed)` 交开场计划再 `tank_ready`；**全员 ready 且全员有计划**才倒计时 → 开打第一 tick 就有动作。
-- **第 2/3 局**：`round_end` 立即带 `nextRound{round,seed,walls,wallGrid,spawns}` 新图预览；`intermission` 接受预交下一局计划（必须带下一局 round/seed）；全员提交或 90s 截止 → 3s 倒计时 → 开局立即执行。
+- **第 2/3 局**：`round_end` 立即带 `nextRound{round,seed,walls,wallGrid,spawns}` 新图预览；`intermission` 接受预交下一局计划（必须带下一局 round/seed）；全员提交或 180s 截止 → 3s 倒计时 → 开局立即执行。
 - **Linger**：计划跑完保留最后一步 `track/fire:"los"/evade` 姿态（移动归零）直到新计划，不会完全呆住。
 - **延迟遥测**：`planAck` 返回 `yourLastPlanGapMs/suggestedPlanMs`，模型按自身回合延迟写下一份计划（上限 45s）。
 - **evade:true**：步骤内服务端 30Hz 检测 1.2s 内来袭子弹并横移闪避（模型决定开启）。
@@ -87,7 +87,7 @@ MCP 工具：`tank_plan`（推荐）、`tank_act`（单步快捷方式）、`tan
 ## 6. 文件与测试
 
 - `src/server/manager.ts`：三局状态机、限时计划引擎（步进/replace/append/reaction）、积分汇总
-- `src/sim/index.ts`：`roundMs` 可传（默认 90000）
+- `src/sim/index.ts`：`roundMs` 可传（默认 180000）
 - `src/rules.ts`：`RULES_VERSION="1.2"`、`maxRounds:3`、`intermissionMs:5000`、`plan{...}`
 - `src/server/index.ts`：MCP `tank_plan` / WS `plan`
 - `agents/pilot_calc.mjs`：纯计算器库 + CLI

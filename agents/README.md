@@ -94,11 +94,11 @@ url = "http://192.168.1.23:3000/mcp"
 
 > 详细说明与示例：[docs/PILOT.md](../docs/PILOT.md)；给 AI 的版本 [docs/PROMPT.md](../docs/PROMPT.md)。
 
-- **三局积分赛**：每场 3 局、每局 ≤90s、局间 5s 换图/出生点；每局名次分 `人数-名次`，三局总积分定名次。
+- **三局积分赛**：每场 3 局、每局 ≤180s、局间 5s 换图/出生点；每局名次分 `人数-名次`，三局总积分定名次。
 - **`tank_plan`**（MCP 工具 / WS `{"type":"plan",...}` / `mcp_cli plan --file`）：LLM 自己写计划：
   - `reaction`（1–2 步、总量≤2000ms）：立即打断旧计划，随后 `steps` 接着执行（reaction+plan）。
   - `steps` 默认 `mode:"replace"`：立即覆盖旧计划（回执 `discardedRemainingMs`）。
-  - `mode:"append"`：保留旧计划剩余，追加在其后（队列 ≤32 步/≤90000ms；回执 `startsInMs`）。
+  - `mode:"append"`：保留旧计划剩余，追加在其后（队列 ≤32 步/≤180000ms；回执 `startsInMs`）。
   - 单次计划 ≤16 步、≤45000ms，每步 100–8000ms；计划执行完自动安全停火，不判负；服务端 30Hz 执行，世界不暂停。
 - **`tank_act`** 仍可用：单步快捷方式（TTL 100–8000ms，默认 4000）。
 - **纯计算器 `agents/pilot_calc.mjs`**（可选，零依赖）：`path / los / bullet / intercept / simulate`，只给数字/路径/弹道/自身近似预览，**不选动作、不开火、不自动走位**；已移除旧的 `assist`/`pilot_helpers` 代打工具。

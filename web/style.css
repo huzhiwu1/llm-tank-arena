@@ -1424,3 +1424,29 @@ code { font-family: var(--mono); }
 }
 .ready-row.is-ready .r-status { color: #7dff8a; }
 .ready-row.is-gone { opacity: 0.5; }
+
+
+/* round break / intermission spectator screen */
+.round-break{position:fixed;inset:0;z-index:90;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(4,8,14,.62);backdrop-filter:blur(3px)}
+.round-break[hidden]{display:none}
+.rb-card{width:min(760px,94vw);max-height:92vh;overflow:auto;background:linear-gradient(160deg,rgba(13,22,34,.97),rgba(8,13,22,.97));border:1px solid rgba(99,216,255,.35);border-radius:16px;box-shadow:0 0 40px rgba(0,220,255,.18),0 18px 60px rgba(0,0,0,.55);padding:20px 22px;color:#eaf6ff;font-family:"SF Mono",ui-monospace,Menlo,Consolas,monospace}
+.rb-kicker{font-size:11px;letter-spacing:.18em;color:#63d8ff;opacity:.9}
+.rb-title{font-size:22px;font-weight:800;margin:6px 0 14px;letter-spacing:.02em}
+.rb-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:18px}
+.rb-label{font-size:11px;letter-spacing:.12em;color:#8fb6cc;margin-bottom:8px}
+.rb-rank{display:flex;flex-direction:column;gap:8px}
+.rb-row{display:flex;align-items:center;gap:10px;padding:9px 10px;border:1px solid rgba(120,170,200,.18);border-radius:10px;background:rgba(255,255,255,.025)}
+.rb-row.is-winner{border-color:rgba(255,210,100,.55);box-shadow:0 0 16px rgba(255,200,80,.15)}
+.rb-dot{width:10px;height:10px;border-radius:50%;flex:none}
+.rb-name{font-weight:700;font-size:13px}
+.rb-model{font-size:10px;color:#8fb6cc;margin-left:2px}
+.rb-pts{margin-left:auto;font-size:12px;color:#ffe066}
+.rb-sub{font-size:10px;color:#9db7c8;margin-left:6px}
+.rb-map-col{display:flex;flex-direction:column;align-items:flex-start}
+#rbPreview{width:200px;height:200px;border-radius:10px;border:1px solid rgba(99,216,255,.25);background:#050a12;image-rendering:pixelated}
+.rb-plan{margin-top:10px;display:flex;flex-direction:column;gap:6px;width:100%}
+.rb-plan-row{display:flex;align-items:center;gap:7px;font-size:11px}
+.rb-plan-status{margin-left:auto;color:#ffb347}
+.rb-plan-row.is-done .rb-plan-status{color:#7dff8a}
+.rb-hint{margin-top:14px;font-size:12px;color:#b9d4e4;border-top:1px solid rgba(120,170,200,.16);padding-top:12px}
+@media(max-width:620px){.rb-grid{grid-template-columns:1fr}}

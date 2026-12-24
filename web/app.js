@@ -6,7 +6,7 @@ import { SoundFX } from './audio.js';
 
 const MAX_PLAYERS = 12;
 const MIN_PLAYERS = 2;
-const ROUND_MS = 90000;
+const ROUND_MS = 180000;
 const MAX_HP = 3;
 const RECONNECT_MS = 1500;
 const RESULT_MS = 8000;
@@ -35,6 +35,12 @@ const els = {
   countdownDigits: $('countdownDigits'),
   rosterChips: $('rosterChips'),
   resultOverlay: $('resultOverlay'),
+  roundBreak: $('roundBreak'),
+  rbTitle: $('rbTitle'),
+  rbRank: $('rbRank'),
+  rbPreview: $('rbPreview'),
+  rbPlan: $('rbPlan'),
+  rbHint: $('rbHint'),
   resultReason: $('resultReason'),
   resultDuration: $('resultDuration'),
   winnerSpot: $('winnerSpot'),
@@ -319,6 +325,7 @@ function handleRaw(data) {
       case 'match_started': onMatchStarted(msg); break;
       case 'round_end': onRoundEnd(msg); break;
       case 'intermission': onIntermission(msg); break;
+      case 'intermission_update': onIntermissionUpdate(msg); break;
       case 'spectate_state': onSpectateState(msg); break;
       case 'match_end': onMatchEnd(msg); break;
       case 'match_canceled': onMatchCanceled(msg); break;
@@ -828,6 +835,7 @@ function onMatchStarted(msg) {
   resetScoreboard();
 
   els.readyOverlay.hidden = true;
+  if (els.roundBreak) els.roundBreak.hidden = true;
   if (startsInMs > 50) {
     view.phase = 'countdown';
     view.active = { matchId, phase: 'countdown' };
@@ -1101,7 +1109,113 @@ function processSimEvent(ev, msgTick, now) {
   }
 }
 
+function drawRoundPreview(wallGrid, spawns) {
+  const cv = els.rbPreview;
+  if (!cv || !cv.getContext) return;
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#050a12';
+  ctx.fillRect(0, 0, W, H);
+  const rows = Array.isArray(wallGrid) ? wallGrid.length : 0;
+  const cols = rows ? String(wallGrid[0]).length : 0;
+  if (!rows || !cols) return;
+  const cellW = W / cols, cellH = H / rows;
+  for (let r = 0; r < rows; r++) {
+    const line = String(wallGrid[r]);
+    for (let c = 0; c < cols; c++) {
+      if (line[c] === '#') {
+        ctx.fillStyle = 'rgba(120,200,235,.55)';
+        ctx.fillRect(c * cellW + 0.5, r * cellH + 0.5, cellW - 1, cellH - 1);
+      }
+    }
+  }
+  for (const sp of asArr(spawns)) {
+    if (!sp || typeof sp !== 'object') continue;
+    const x = (asNum(sp.x, 0) / 960) * W;
+    const y = (asNum(sp.y, 0) / 960) * H;
+    const seat = asNum(sp.seat, 0);
+    ctx.beginPath();
+    ctx.arc(x, y, 4, 0, Math.PI * 2);
+    ctx.fillStyle = colorFor(seat);
+    ctx.fill();
+  }
+}
+function renderRoundBreak(update, roundEndMsg) {
+  if (!els.roundBreak) return;
+  const round = asNum(update.round, view.match?.round || 1);
+  const totalRounds = asNum(update.totalRounds, view.match?.totalRounds || 3);
+  const next = update.nextRound || (roundEndMsg && roundEndMsg.nextRound) || null;
+  els.roundBreak.hidden = false;
+  setText(els.rbTitle, `第 ${round} / ${totalRounds} 局结束 · 下一局准备`);
+  // left: round ranking / points
+  const ranking = roundEndMsg ? asArr(roundEndMsg.ranking) : [];
+  els.rbRank.textContent = '';
+  if (ranking.length) {
+    ranking.forEach((r, i) => {
+      if (!r || typeof r !== 'object') return;
+      const row = el('div', 'rb-row' + (i === 0 ? ' is-winner' : ''));
+      const dot = el('span', 'rb-dot');
+      const col = safeColor(r.color, colorFor(asNum(r.seat, i)));
+      dot.style.background = col; dot.style.boxShadow = `0 0 8px ${col}`;
+      const name = el('span', 'rb-name', asStr(r.name, 'Tank'));
+      const pts = el('span', 'rb-pts', `本局 +${asNum(r.points, 0)} 分 · 累计 ${asNum(r.totalPoints, asNum(r.points, 0))} 分`);
+      row.append(dot, name);
+      if (r.model) row.appendChild(el('span', 'rb-model', asStr(r.model, '')));
+      row.append(pts);
+      els.rbRank.appendChild(row);
+    });
+  } else {
+    els.rbRank.appendChild(el('div', 'rb-sub', '等待下一局计划…'));
+  }
+  // right map preview
+  if (next && next.wallGrid) {
+    if (!els.rbPreview.dataset.seed || els.rbPreview.dataset.seed !== String(next.seed)) {
+      els.rbPreview.dataset.seed = String(next.seed);
+      drawRoundPreview(next.wallGrid, next.spawns);
+    }
+  }
+  // plan status
+  const plannedNames = [];
+  els.rbPlan.textContent = '';
+  const players = asArr(update.players);
+  const plannedCount = asNum(update.plannedCount, 0);
+  const activeCount = asArr(update.activeSeats).length || players.length;
+  for (const p of players) {
+    if (!p || typeof p !== 'object') continue;
+    if (p.forfeited) continue;
+    const done = p.planned === true;
+    if (done) plannedNames.push(asStr(p.name, ''));
+    const row = el('div', 'rb-plan-row' + (done ? ' is-done' : ''));
+    const dot = el('span', 'rb-dot');
+    const col = safeColor(p.color, colorFor(asNum(p.seat, 0)));
+    dot.style.background = col; dot.style.boxShadow = `0 0 6px ${col}`;
+    row.append(dot, el('span', 'rb-name', asStr(p.name, 'AI')));
+    row.appendChild(el('span', 'rb-plan-status', done ? '✓ 下一局计划已提交' : '… 编写下一局计划中'));
+    els.rbPlan.appendChild(row);
+  }
+  const secs = Math.max(0, Math.ceil(asNum(update.deadlineInMs, 0) / 1000));
+  if (plannedCount >= activeCount && activeCount > 0) {
+    setText(els.rbHint, `全员计划已提交 · 即将进入下一局倒计时`);
+  } else {
+    setText(els.rbHint, `AI 正在编写下一局计划（${plannedCount}/${activeCount} 已提交，最多等待 ${secs}s）· 下一局地图/出生点已刷新`);
+  }
+  setStageMeta(`第 ${round}/${totalRounds} 局结束 · AI 编写下一局计划中 (${plannedCount}/${activeCount})`);
+}
+function onIntermissionUpdate(msg) {
+  renderRoundBreak(msg, null);
+}
 function onRoundEnd(msg) {
+  view.roundBreakEnd = msg;
+  const update = {
+    round: msg.round, totalRounds: msg.totalRounds, nextRound: msg.nextRound,
+    players: asArr(msg.scores).map((s) => ({ seat: s.seat, name: s.name, model: s.model, color: s.color, planned: false, forfeited: s.forfeited === true })),
+    activeSeats: asArr(msg.scores).filter((s) => !s.forfeited).map((s) => s.seat),
+    plannedCount: 0, deadlineInMs: 45000,
+  };
+  renderRoundBreak(update, msg);
+}
+function onRoundEndOld(msg) {
   const now = performance.now();
   const round = Math.max(1, Math.round(asNum(msg.round, 1)));
   const totalRounds = Math.max(1, Math.round(asNum(msg.totalRounds, 3)));
@@ -1121,13 +1235,12 @@ function onRoundEnd(msg) {
   });
 }
 function onIntermission(msg) {
-  const round = Math.max(1, Math.round(asNum(msg.round, 1)));
-  const totalRounds = Math.max(1, Math.round(asNum(msg.totalRounds, 3)));
-  const nextIn = Math.max(0, asNum(msg.nextRoundInMs, 0));
-  const planned = asNum(msg.plannedCount, -1);
-  const total = Math.max(1, asNum(msg.nextRound ? msg.nextRound.round : 0, 1));
-  const planTxt = planned >= 0 ? ` · 下一局计划 ${planned}/${total} 已提交` : '';
-  setStageMeta(`第 ${round}/${totalRounds} 局结束 · 局间准备${planTxt}（最多 ${(nextIn / 1000).toFixed(0)}s）`);
+  renderRoundBreak({
+    round: msg.round, totalRounds: msg.totalRounds, nextRound: msg.nextRound,
+    players: asArr(msg.scores).map((s) => ({ seat: s.seat, name: s.name, model: s.model, color: s.color, planned: false, forfeited: s.forfeited === true })),
+    activeSeats: asArr(msg.scores).filter((s) => !s.forfeited).map((s) => s.seat),
+    plannedCount: asNum(msg.plannedCount, 0), deadlineInMs: asNum(msg.nextRoundInMs, 0),
+  }, null);
 }
 function onMatchEnd(msg) {
   const now = performance.now();
@@ -1166,6 +1279,7 @@ function onMatchEnd(msg) {
 
   els.countdownOverlay.hidden = true;
   els.readyOverlay.hidden = true;
+  if (els.roundBreak) els.roundBreak.hidden = true;
   els.stageHud.hidden = true;
   els.killBanner.classList.remove('is-show');
   els.lobbyPanel.hidden = true;
@@ -1333,6 +1447,7 @@ function goLobby() {
   renderer.clearMatch();
   els.countdownOverlay.hidden = true;
   els.readyOverlay.hidden = true;
+  if (els.roundBreak) els.roundBreak.hidden = true;
   els.stageHud.hidden = true;
   els.killBanner.classList.remove('is-show');
   els.battlePanel.hidden = true;

@@ -89,6 +89,7 @@ interface ActiveMatch {
   intermissionEndsAt: number;
   intermissionMinEndsAt: number;
   intermissionDeadline: number;
+  lastIntermissionBroadcastAt: number;
   nextSim?: Simulation;
   nextSeed?: number;
   lingers: Map<number, PlanStep>;
@@ -176,12 +177,14 @@ export class Manager {
   private readonly roundMs: number;
   private readonly intermissionMs: number;
   private readonly countdownMs: number;
+  private readonly roundPrepTimeoutMs: number;
 
   constructor(opts?: { port?: number }) {
     this.port = opts?.port ?? Number(process.env.PORT ?? 3000);
     this.roundMs = envMs("TANK_ROUND_MS", RULES.roundMs);
     this.intermissionMs = envMs("TANK_INTERMISSION_MS", RULES.intermissionMs);
     this.countdownMs = envMs("TANK_COUNTDOWN_MS", RULES.countdownMs);
+    this.roundPrepTimeoutMs = envMs("TANK_ROUND_PREP_MS", 45000);
   }
 
   private lanBaseUrls(): string[] {
@@ -616,8 +619,7 @@ export class Manager {
         send(this.buildSpectatorReady(match));
       } else if (match.phase === "intermission") {
         send(this.roundEndPayload(match, match.round));
-        const ps0 = this.planningSummary(match);
-        conn.send({ type: "intermission", matchId: match.matchId, round: match.round, totalRounds: match.totalRounds, nextRoundInMs: Math.max(0, Math.round(match.intermissionDeadline - Date.now())), nextRound: match.nextSim && match.nextSeed !== undefined ? { round: match.round + 1, seed: match.nextSeed, walls: match.nextSim.walls, wallGrid: this.buildWallGridFromSim(match.nextSim), spawns: match.players.map((p) => ({ seat: p.seat, name: p.name, model: p.model, ...match.nextSim!.spawnOf(p.seat) })), maxPlanMs: RULES.plan.totalMaxMs } : null, plannedCount: ps0.plannedCount, allPlanned: ps0.allPlanned, scores: this.buildScores(match) });
+        conn.send(this.buildIntermissionUpdate(match));
       } else {
         send(this.buildSpectatorMatchStarted(match));
         if (match.phase === "playing") send(this.buildSpectateState(conn, match));
@@ -680,7 +682,7 @@ export class Manager {
       matchId, matchSeed: seed, seed, players, seatKeys: participants.map((s) => s.key), sim,
       round: 1, totalRounds: RULES.maxRounds, phase: "preparing",
       readySeats: new Set(), readyDeadlineAt: Date.now() + RULES.readyTimeoutMs,
-      countdownEndsAt: 0, intermissionEndsAt: 0, intermissionMinEndsAt: 0, intermissionDeadline: 0,
+      countdownEndsAt: 0, intermissionEndsAt: 0, intermissionMinEndsAt: 0, intermissionDeadline: 0, lastIntermissionBroadcastAt: 0,
       lingers: new Map(), roundStartedAt: Date.now(),
       startedAt: Date.now(), lastTickAt: Date.now(),
       events: [], nextEventSeq: 1, ended: false, plans: new Map(), totals,
@@ -781,6 +783,11 @@ export class Manager {
       if (canStart || now >= match.intermissionDeadline) {
         if (match.round >= match.totalRounds) this.finishMatchFinal(match, "timeout");
         else this.startNextRound(match);
+        return;
+      }
+      if (now - match.lastIntermissionBroadcastAt >= 1000) {
+        match.lastIntermissionBroadcastAt = now;
+        this.broadcastIntermission(match);
       }
       return;
     }
@@ -1308,6 +1315,7 @@ export class Manager {
     if (this.activeMatch !== match || match.ended || match.phase !== "intermission") return;
     const active = this.activeSeatsOf(match);
     const allPrepared = active.length >= 2 && active.every((seat) => match.plans.has(seat));
+    this.broadcastIntermission(match);
     if (allPrepared && Date.now() >= match.intermissionMinEndsAt) {
       queueMicrotask(() => {
         if (this.activeMatch !== match || match.ended || match.phase !== "intermission") return;
@@ -1482,6 +1490,41 @@ export class Manager {
     }
   }
 
+  private buildIntermissionUpdate(match: ActiveMatch): Record<string, unknown> {
+    const ps = this.planningSummary(match);
+    const active = this.activeSeatsOf(match);
+    const now = Date.now();
+    return {
+      type: "intermission_update",
+      matchId: match.matchId,
+      round: match.round,
+      totalRounds: match.totalRounds,
+      nextRound: match.nextSim && match.nextSeed !== undefined ? {
+        round: match.round + 1, seed: match.nextSeed, walls: match.nextSim.walls,
+        wallGrid: this.buildWallGridFromSim(match.nextSim),
+        spawns: match.players.map((p) => ({ seat: p.seat, name: p.name, model: p.model, ...match.nextSim!.spawnOf(p.seat) })),
+        maxPlanMs: RULES.plan.totalMaxMs,
+      } : null,
+      players: match.players.map((p) => ({
+        seat: p.seat, name: p.name, model: p.model, color: p.color,
+        planned: match.plans.has(p.seat), forfeited: match.forfeitedSeats.has(p.seat),
+      })),
+      activeSeats: active,
+      plannedCount: ps.plannedCount,
+      allPlanned: ps.allPlanned,
+      waitingForPlans: ps.waitingForPlans,
+      deadlineInMs: Math.max(0, Math.round(match.intermissionDeadline - now)),
+      allPlannedInMs: ps.allPlanned ? Math.max(0, Math.round(match.intermissionMinEndsAt - now)) : null,
+      scores: this.buildScores(match),
+    };
+  }
+
+  private broadcastIntermission(match: ActiveMatch): void {
+    if (this.activeMatch !== match || match.ended || match.phase !== "intermission") return;
+    const msg = this.buildIntermissionUpdate(match);
+    for (const conn of this.spectators) conn.send(msg);
+  }
+
   private roundEndPayload(match: ActiveMatch, round: number): Record<string, unknown> {
     return match.roundResults[round - 1] ?? { type: "round_end", matchId: match.matchId, round, totalRounds: match.totalRounds };
   }
@@ -1519,9 +1562,11 @@ export class Manager {
     this.recordRound(match, reason, true, nextPreview);
     match.phase = "intermission";
     const now = Date.now();
-    match.intermissionMinEndsAt = now + Math.min(1800, this.intermissionMs);
-    match.intermissionDeadline = now + Math.max(RULES.readyTimeoutMs, this.intermissionMs);
+    match.intermissionMinEndsAt = now + Math.min(2500, this.intermissionMs);
+    match.intermissionDeadline = now + Math.max(this.roundPrepTimeoutMs, this.intermissionMs);
     match.intermissionEndsAt = match.intermissionDeadline;
+    match.lastIntermissionBroadcastAt = now;
+    for (const conn of this.spectators) conn.send(this.buildIntermissionUpdate(match));
     console.log(JSON.stringify({
       evt: "intermission_start", matchId: match.matchId,
       nextRound, totalRounds: match.totalRounds, nextSeed: match.nextSeed,
