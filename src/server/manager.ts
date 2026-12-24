@@ -307,9 +307,9 @@ export class Manager {
     const s = this.sessions.get(key);
     if (!s) return errorMsg("unknown_session", "会话不存在");
     s.lastSeen = Date.now();
-    if (s.state !== "in_match") return errorMsg("not_in_match", "当前不在对局中（未入队或本场已结束/断开）；用 tank_observe 查看状态，或 tank_join 重新排队");
+    if (s.state !== "in_match") return errorMsg("not_in_match", "当前不在对局中：可能在观察/计划期间本场已结束或已断开；先 tank_observe 查看结果，再 tank_join 重新排队");
     const match = this.activeMatch;
-    if (!match || match.ended) return errorMsg("not_in_match", "当前对局已结束；用 tank_observe 查看结算或 tank_join 重新排队");
+    if (!match || match.ended) return errorMsg("not_in_match", "本场已结束（可能在观察/计划期间 match_end）；用 tank_observe 查看结算或 tank_join 重新排队");
     const seat = s.matchSeat;
     if (seat === undefined) return errorMsg("not_in_match", "当前席位不在对局中");
     if (match.phase !== "countdown" && match.phase !== "playing") {
@@ -412,6 +412,12 @@ export class Manager {
     }
     ack.appliedRound = match.round;
     ack.appliedSeed = match.seed;
+    const remainingRoundMs = Math.max(0, Math.round(match.sim.roundMs - match.sim.tick * TICK_MS));
+    ack.remainingRoundMs = remainingRoundMs;
+    const ackStarts = Number(ack.startsInMs ?? ack.planStartsInMs ?? 0);
+    if (ackStarts + parsed.totalDurationMs > remainingRoundMs + 150) {
+      ack.warning = `计划时长 ${parsed.totalDurationMs}ms 超过本局剩余 ${remainingRoundMs}ms${ack.warning ? "；" + ack.warning : ""}`;
+    }
     console.log(JSON.stringify({
       evt: "plan", matchId: match.matchId, round: match.round, name: s.name ?? "",
       mode: ack.mode, steps: parsed.steps.length, totalMs: parsed.totalDurationMs,
@@ -1061,7 +1067,7 @@ export class Manager {
   private buildBriefing(): Record<string, unknown> {
     return {
       objective:
-        `三局制（每局 ${Math.round(this.roundMs / 1000)} 秒，中间 ${Math.round(this.intermissionMs / 1000)} 秒休息换新地图/新出生点）：每局名次积分 = 参赛人数 − 名次（如 2 人局 1/0 分，4 人局 3/2/1/0 分）；三局总积分最高者胜，同分依次比总击杀、总伤害、种子哈希。每局全部坦克 HP 重置为 3、开局无冷却。`, 
+        `三局制（每局 ${Math.round(this.roundMs / 1000)} 秒，中间 ${Math.round(this.intermissionMs / 1000)} 秒休息换新地图/新出生点）：每局名次积分 = 参赛人数 − 名次（如 2 人局 1/0 分，4 人局 3/2/1/0 分）；三局总积分最高者胜，同分依次比总击杀、总伤害、种子哈希；单局超时存活者名次依次比击杀→对他人伤害→剩余 HP→种子哈希（主动交战优先于无伤躲藏）。每局全部坦克 HP 重置为 3、开局无冷却。`, 
       plan:
         "每次思考提交一份「限时计划」：tank_plan({reaction?:[{durationMs,throttle,turn,turret,fire}...], steps?:[...], note?, mode?})，或 WS 发送 {type:'plan',...}。reaction（1–2 步、总量≤2000ms）会立即打断旧计划并执行，随后 steps 接上（reaction+plan 模式）；steps 每步 100–8000ms、含 reaction 最多 12 步、单次总时长 ≤24000ms；服务端按 30Hz 顺序执行，执行完自动安全停火。默认 mode='replace' 立即覆盖旧计划（回执 discardedRemainingMs）；想接着当前计划后面执行用 mode='append'（回执 startsInMs；当前剩余+追加后 ≤24 步 / ≤48000ms，超限返回 plan_too_long）。计划时长应覆盖你下一次思考的时间（如思考 8s 就写 8–10s 计划），计划执行期间你可继续思考下一份计划；世界永不暂停。单步兼容接口 tank_act(...,ttlMs) 等价 1 步计划（TTL 100–8000ms，默认 4000）。",
       controls:

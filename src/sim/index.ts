@@ -1163,9 +1163,10 @@ export class Simulation {
     const isSurvivor = (tk: Tank) => tk.alive && !tk.forfeited;
 
     const cmpSurvivor = (a: Tank, b: Tank): number => {
-      if (b.hp !== a.hp) return b.hp - a.hp;
+      // 超时存活者：先比击杀、再比对他人伤害，最后比剩余 HP——鼓励主动交战，纯躲藏白板不再靠满血赢
       if (b.kills !== a.kills) return b.kills - a.kills;
       if (b.damage !== a.damage) return b.damage - a.damage;
+      if (b.hp !== a.hp) return b.hp - a.hp;
       const ha = this.hashSeat(a.seat);
       const hb = this.hashSeat(b.seat);
       if (ha !== hb) return ha - hb;

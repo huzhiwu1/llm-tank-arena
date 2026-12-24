@@ -349,6 +349,15 @@ export function intercept(me, target, opts = {}) {
 
 // ---------- approximate own-plan preview (no enemies simulated) ----------
 
+function circleHitsWall(map, x, y, r) {
+  for (const w of map.walls) {
+    const nx = clamp(x, w.x, w.x + w.w);
+    const ny = clamp(y, w.y, w.y + w.h);
+    if (Math.hypot(x - nx, y - ny) < r) return true;
+  }
+  return false;
+}
+
 function resolveTankWalls(map, x, y, r) {
   let px = clamp(x, r, map.W - r);
   let py = clamp(y, r, map.H - r);
@@ -426,10 +435,15 @@ export function simulateOwnPlan(state, rawPlan, opts = {}) {
       const diff = signedAngle(turretDeg, turretTarget);
       const maxTur = 360 * TICK;
       turretDeg = normDeg(turretDeg + clamp(diff, -maxTur, maxTur));
-      x += Math.cos(hullDeg * DEG) * speed * TICK;
-      y += Math.sin(hullDeg * DEG) * speed * TICK;
-      const resolved = resolveTankWalls(map, x, y, TANK_RADIUS);
-      x = resolved.x; y = resolved.y;
+      const dx = Math.cos(hullDeg * DEG) * speed * TICK;
+      const dy = Math.sin(hullDeg * DEG) * speed * TICK;
+      // Match server axis-separated wall slide (circle center vs wall rect, radius16).
+      const oldX = x;
+      x = clamp(x + dx, TANK_RADIUS, map.W - TANK_RADIUS);
+      if (circleHitsWall(map, x, y, TANK_RADIUS)) x = oldX;
+      const oldY = y;
+      y = clamp(y + dy, TANK_RADIUS, map.H - TANK_RADIUS);
+      if (circleHitsWall(map, x, y, TANK_RADIUS)) y = oldY;
       if (fire && cooldownMs <= 0) {
         const trace = traceBullet(map, { x, y }, turretDeg);
         shots.push({

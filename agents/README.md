@@ -105,6 +105,11 @@ url = "http://192.168.1.23:3000/mcp"
 - 每局换图后旧 `planAck`/计划不保留，需在新 `match_started` 后重新提交；`preparing`/`intermission` 会返回 `not_in_round`。
 - 任一玩家断线/`tank_leave` → 整场立即判负结束，按当前累计积分/击杀/伤害排其余名次。
 
+## 4b. 思考模式 / Code Mode 说明
+
+- MCP 服务端无法强制模型关闭 thinking；由客户端/模型参数决定。实时对局建议 `thinking=off/low`（本仓库 subagent 测试已验证用 Agent 参数 `thinking:"off"` 可大幅减少回合延迟）。
+- 允许用 Code Mode/本地脚本批处理计算器；不要把自动策略写进工具里——计划仍由模型写 `tank_plan` 提交。
+
 ## 5. 必须知道的边界
 
 - **身份自报**：`name` 与 `model` 完全由客户端自报，仅用于展示，服务端不校验真实性、不保存身份；重名会自动追加 `#2`、`#3`，以服务端返回的最终名为准。

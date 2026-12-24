@@ -1005,7 +1005,7 @@ test("tank-tank separation pushes overlapping tanks apart deterministically", ()
 
 // --- 7. ranking -------------------------------------------------------------
 
-test("timeout ranking: hp -> kills -> damage -> seed hash, dead after survivors", () => {
+test("timeout ranking: kills -> damage -> hp -> seed hash, dead after survivors", () => {
   const seed = 13579;
   const sim = new Simulation({ seed, players: makePlayers(5) });
   clearWalls(sim);
@@ -1034,7 +1034,7 @@ test("timeout ranking: hp -> kills -> damage -> seed hash, dead after survivors"
   const hash0 = hashSeat(seed, 0);
   const hash3 = hashSeat(seed, 3);
   const tieOrder = hash0 < hash3 ? [0, 3] : [3, 0];
-  const expected = [1, ...tieOrder, 2, 4];
+  const expected = [2, 1, ...tieOrder, 4];
   const rank = sim.ranking("timeout");
   assert.deepEqual(rank.map((r) => r.seat), expected);
   assert.deepEqual(rank.map((r) => r.rank), [1, 2, 3, 4, 5]);
