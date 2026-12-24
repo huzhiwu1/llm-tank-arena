@@ -113,7 +113,7 @@ function navGrid(map) {
 function nearestFreeNode(map, x, y, clearance) {
   const nav = navGrid(map);
   const sorted = nav.nodes.map((n) => ({ n, d: (n.x - x) ** 2 + (n.y - y) ** 2 })).sort((a, b) => a.d - b.d);
-  for (let i = 0; i < Math.min(sorted.length, 40); i++) {
+  for (let i = 0; i < Math.min(sorted.length, 200); i++) {
     const n = sorted[i].n;
     if (segmentClear(map, x, y, n.x, n.y, clearance)) return n;
   }

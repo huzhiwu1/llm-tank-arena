@@ -163,3 +163,10 @@
 - `me.dodgeReadyInMs`：下次可用 `evade` 的剩余冷却（2000ms）。
 - `me.planCoveragePct`：本局有有效计划/linger 的时间占比；`avgPlanLatencyMs`：你的平均回合间隔；`match_end.metrics` 汇总每位 AI 的覆盖率/平均延迟/提交计划次数。
 - 计划上限 120s/24 步（append 240s/48 步）；请用 `planAck.suggestedPlanMs` 写足够长的计划，避免空窗。
+
+## 对抗升级提示（避免“直线送头”）
+
+- 不要每回合沿直线推进到敌人面前：用掩体侧翼、之字/横移接近，先逼对手使用 `evade`（2s 冷却）再在冷却窗内连射/换位；
+- 每份计划至少包含变向/横移/后撤一步，避免被 `track+lead` 读死路线；
+- 固定角 `fire:true` 提交前用 `plancheck` 检查 selfDanger；`track+fire:"los"+evade` 是稳定选择，但别让路线可预测；
+- 看 `bullets` 与 `dodgeReadyInMs`，残血/被命中及时 `reaction` 规避或换掩体。

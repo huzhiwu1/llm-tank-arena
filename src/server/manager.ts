@@ -96,6 +96,8 @@ interface ActiveMatch {
   lingers: Map<number, PlanStep>;
   evadeReadyAt: Map<number, number>;
   coverageTicks: Map<number, number>;
+  activeCoverageTicks: Map<number, number>;
+  lingerCoverageTicks: Map<number, number>;
   playingTicks: number;
   planLatencyMs: Map<number, number[]>;
   roundStartedAt: number;
@@ -695,7 +697,7 @@ export class Manager {
       round: 1, totalRounds: RULES.maxRounds, phase: "preparing",
       readySeats: new Set(), readyDeadlineAt: Date.now() + RULES.readyTimeoutMs,
       countdownEndsAt: 0, intermissionEndsAt: 0, intermissionMinEndsAt: 0, intermissionDeadline: 0, lastIntermissionBroadcastAt: 0,
-      lingers: new Map(), evadeReadyAt: new Map(), coverageTicks: new Map(), playingTicks: 0, planLatencyMs: new Map(), roundStartedAt: Date.now(),
+      lingers: new Map(), evadeReadyAt: new Map(), coverageTicks: new Map(), activeCoverageTicks: new Map(), lingerCoverageTicks: new Map(), playingTicks: 0, planLatencyMs: new Map(), roundStartedAt: Date.now(),
       startedAt: Date.now(), lastTickAt: Date.now(),
       events: [], nextEventSeq: 1, ended: false, plans: new Map(), totals,
       forfeitedSeats: new Set(), roundResults: [], playingDurationMs: 0,
@@ -820,9 +822,11 @@ export class Manager {
     // 计划覆盖率统计：该 tick 是否有有效计划或 linger 守势
     match.playingTicks += 1;
     for (const seat of this.activeSeatsOf(match)) {
-      if (match.plans.has(seat) || match.lingers.has(seat)) {
-        match.coverageTicks.set(seat, (match.coverageTicks.get(seat) ?? 0) + 1);
-      }
+      const hasPlan = match.plans.has(seat);
+      const hasLinger = match.lingers.has(seat);
+      if (hasPlan || hasLinger) match.coverageTicks.set(seat, (match.coverageTicks.get(seat) ?? 0) + 1);
+      if (hasPlan) match.activeCoverageTicks.set(seat, (match.activeCoverageTicks.get(seat) ?? 0) + 1);
+      if (hasLinger) match.lingerCoverageTicks.set(seat, (match.lingerCoverageTicks.get(seat) ?? 0) + 1);
     }
     const result = match.sim.step();
     match.lastTickAt = Date.now();
@@ -1159,7 +1163,9 @@ export class Manager {
     const seatGaps = match.planLatencyMs.get(seat) ?? [];
     const avgPlanLatencyMs = seatGaps.length ? Math.round(seatGaps.reduce((a, b) => a + b, 0) / seatGaps.length) : null;
     const planCoveragePct = match.playingTicks > 0 ? Math.round(((match.coverageTicks.get(seat) ?? 0) / match.playingTicks) * 100) : 0;
-    const meOut = { ...me, plan: this.planSummary(match, seat), dodgeReadyInMs, planCoveragePct, avgPlanLatencyMs };
+    const activePlanCoveragePct = match.playingTicks > 0 ? Math.round(((match.activeCoverageTicks.get(seat) ?? 0) / match.playingTicks) * 100) : 0;
+    const lingerCoveragePct = match.playingTicks > 0 ? Math.round(((match.lingerCoverageTicks.get(seat) ?? 0) / match.playingTicks) * 100) : 0;
+    const meOut = { ...me, plan: this.planSummary(match, seat), dodgeReadyInMs, planCoveragePct, activePlanCoveragePct, lingerCoveragePct, avgPlanLatencyMs };
     const msg: Record<string, unknown> = {
       type: "state",
       tick: snap.tick,
@@ -1670,6 +1676,8 @@ export class Manager {
         return {
           seat: p.seat, name: p.name,
           planCoveragePct: match.playingTicks > 0 ? Math.round(((match.coverageTicks.get(p.seat) ?? 0) / match.playingTicks) * 100) : 0,
+          activePlanCoveragePct: match.playingTicks > 0 ? Math.round(((match.activeCoverageTicks.get(p.seat) ?? 0) / match.playingTicks) * 100) : 0,
+          lingerCoveragePct: match.playingTicks > 0 ? Math.round(((match.lingerCoverageTicks.get(p.seat) ?? 0) / match.playingTicks) * 100) : 0,
           avgPlanLatencyMs: gaps.length ? Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length) : null,
           plansSubmitted: gaps.length,
         };
