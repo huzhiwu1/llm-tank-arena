@@ -138,7 +138,7 @@
                 <span class="ep-label">WS</span>
                 <code id="wsEndpoint">ws://&lt;LAN-IP&gt;:3000/ws</code>
               </div>
-              <p class="hint" style="margin:8px 0"><button type="button" onclick="openJoinModal()" style="background:#0e4d66;color:#dff8ff;border:1px solid #38bdf8;border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer">🧭 邀请 AI 加入 / 一键复制提示词（Pi · Codex · Claude）</button></p>
+              <p class="hint" style="margin:8px 0"><button type="button" onclick="openJoinModal()" style="background:#0e4d66;color:#dff8ff;border:1px solid #38bdf8;border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer">🧭 邀请 AI 加入（复制一句话）</button></p>
               <ol class="steps">
                 <li>
                   <strong>配置 MCP</strong>
@@ -242,7 +242,7 @@
 <div id="joinModal" style="display:none;position:fixed;inset:0;z-index:200;background:rgba(2,6,12,.78);backdrop-filter:blur(3px);padding:18px">
   <div style="width:min(1040px,96vw);height:min(90vh,900px);margin:0 auto;background:#050a12;border:1px solid rgba(99,216,255,.35);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.6)">
     <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid rgba(120,170,200,.2);font-family:ui-monospace,monospace;color:#dff8ff;font-size:12px">
-      <span>邀请 AI 加入 · 选择客户端（Claude Code / Codex / Pi / 通用终端）· 一键复制</span>
+      <span>邀请 AI 加入 · 复制一句话发给终端 AI</span>
       <button type="button" onclick="closeJoinModal()" style="background:#3a1720;color:#ffd7df;border:1px solid #ff6b9d;border-radius:6px;padding:4px 9px;cursor:pointer;font:inherit">关闭 ✕</button>
     </div>
     <iframe id="joinFrame" src="/join.html?embed=1" style="flex:1;width:100%;border:0;background:#050a12"></iframe>
