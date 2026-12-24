@@ -588,7 +588,8 @@ export class Manager {
     }
     const throttle = clampNum(typeof o.throttle === "number" ? o.throttle : 0, RULES.command.throttle[0], RULES.command.throttle[1]);
     const turn = clampNum(typeof o.turn === "number" ? o.turn : 0, RULES.command.turn[0], RULES.command.turn[1]);
-    return { ok: true, step: { durationMs, throttle, turn, turret, fire: fireVal, ...(hasTrack ? { trackSeat, lead: o.lead !== false } : {}), ...(o.evade === true ? { evade: true } : {}), ...(action ? { action } : {}), ...(until ? { until } : {}), ...(o.avoidSelfHit === true ? { avoidSelfHit: true } : {}) } };
+    const avoidSelf = o.avoidSelfHit === true || (o.avoidSelfHit === undefined && fireVal === "los");
+    return { ok: true, step: { durationMs, throttle, turn, turret, fire: fireVal, ...(hasTrack ? { trackSeat, lead: o.lead !== false } : {}), ...(o.evade === true ? { evade: true } : {}), ...(action ? { action } : {}), ...(until ? { until } : {}), ...(avoidSelf ? { avoidSelfHit: true } : {}), ...(o.avoidSelfHit === false ? { avoidSelfHit: false } : {}) } };
   }
 
   private parsePlan(raw: unknown): { ok: true; steps: PlanStep[]; note: string; totalDurationMs: number; reactionSteps: number; reactionDurationMs: number; rules: PlanRule[] } | { ok: false; code: string; error: string } {
@@ -1888,11 +1889,11 @@ export class Manager {
         seed: match.seed,
         note: "quick opener ~30s (submit as-is/adapt, then ready; refine during play)",
         steps: [
-          { durationMs: 2500, throttle: 0.75, turn: 0.55, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los" },
-          { durationMs: 7500, throttle: 0.45, turn: 0.55, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
-          { durationMs: 7500, throttle: 0.45, turn: -0.55, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
-          { durationMs: 8000, throttle: 0.35, turn: 0.45, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
-          { durationMs: 5000, throttle: 0, turn: 0, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
+          { durationMs: 2200, throttle: 0.8, turn: 0.6, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los" },
+          { durationMs: 7000, throttle: 0.55, turn: -0.6, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
+          { durationMs: 7000, throttle: 0.55, turn: 0.6, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
+          { durationMs: 8000, throttle: 0.55, turn: -0.6, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
+          { durationMs: 5000, throttle: 0.35, turn: 0.45, track: match.players.find((p) => p.seat !== seat)?.seat ?? 0, fire: "los", evade: true },
         ],
       },
       openingHint: "先把 quickOpeningPlan 直接/微调后 tank_plan 提交（不要先跑计算器/plancheck/长计划），再 tank_ready；playing 后再慢慢算长计划。最后一步是 reactive，计划到期会 Linger 守势，不会站桩。",
