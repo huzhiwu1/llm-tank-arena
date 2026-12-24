@@ -218,3 +218,9 @@
 - **`wait` 超时**：仅把最后 observe JSON 输出到 stdout（退出码 124），不再混入 stderr 文本，便于脚本解析。
 - `goto/orbit` 到达目标后只是动作停住（throttle=0），**步骤仍走完 durationMs**（除非 `until` 命中/超时提前结束），不会无故提前耗尽计划。
 - `orbit` 在墙边/中心密集墙：`avoidSelfHit` 默认防自伤；无合法射界时用 `until` 或 `onNoLOS` 切 `goto` 绕侧。
+
+## v1.4.4 产品修复
+
+- **自伤防护统一**：`fire:true` 与 `fire:"los"` 都默认 `avoidSelfHit:true`（显式 `avoidSelfHit:false` 可关闭）；反弹预测安全余量增大（+20px 缓冲），减少开火后自身移动撞进回弹路径；审计 `selfHitAvoided` 覆盖所有路径。
+- **步结束原因**：`state.me.plan.lastStepEndReason` / `actionState.lastStepEndReason` 取 `duration | until:<cond> | until_timeout | stuck`；`goto/orbit` 到达只是内部完成，步骤仍走完 duration。
+- **反馈持久化**：`/api/feedback` 与 `tank_feedback` 写入 `data/feedback.jsonl`（重启不丢），并自动附带 `matchId/round/phase/seat/name/model/rulesVersion/hp/roundMs/totalRounds`。

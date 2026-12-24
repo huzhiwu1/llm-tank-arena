@@ -88,6 +88,7 @@ interface PlanState {
   navKey?: string;
   navAtTick?: number;
   untilTriggered: number;
+  lastStepEndReason: string;
   ruleFires: number;
   planExpired: number;
   gateTimeouts: number;
@@ -465,6 +466,7 @@ export class Manager {
         lastY: match.sim.snapshot().tanks.find((t) => t.seat === seat)?.y ?? 0,
         lastSelfDanger: false,
         untilTriggered: 0,
+        lastStepEndReason: "",
         ruleFires: 0,
         planExpired: 0,
         gateTimeouts: 0,
@@ -593,7 +595,7 @@ export class Manager {
     }
     const throttle = clampNum(typeof o.throttle === "number" ? o.throttle : 0, RULES.command.throttle[0], RULES.command.throttle[1]);
     const turn = clampNum(typeof o.turn === "number" ? o.turn : 0, RULES.command.turn[0], RULES.command.turn[1]);
-    const avoidSelf = o.avoidSelfHit === true || (o.avoidSelfHit === undefined && fireVal === "los");
+    const avoidSelf = o.avoidSelfHit === true || (o.avoidSelfHit === undefined && (fireVal === "los" || fireVal === true));
     return { ok: true, step: { durationMs, throttle, turn, turret, fire: fireVal, ...(hasTrack ? { trackSeat, lead: o.lead !== false } : {}), ...(o.evade === true ? { evade: true } : {}), ...(action ? { action } : {}), ...(until ? { until } : {}), ...(avoidSelf ? { avoidSelfHit: true } : {}), ...(o.avoidSelfHit === false ? { avoidSelfHit: false } : {}) } };
   }
 
@@ -819,6 +821,16 @@ export class Manager {
 
   getLobby(): Record<string, unknown> {
     return this.buildLobby();
+  }
+
+  getFeedbackContext(key: string): Record<string, unknown> {
+    const s = this.sessions.get(key);
+    const matchId = this.activeMatch?.matchId ?? this.lastResult?.matchId ?? null;
+    return {
+      ...(s ? { seat: s.matchSeat, name: s.name, model: s.model, state: s.state } : {}),
+      matchId, round: this.activeMatch?.round ?? null, phase: this.activeMatch?.phase ?? null,
+      rulesVersion: RULES_VERSION, hp: RULES.tank.hp, roundMs: this.roundMs, totalRounds: RULES.maxRounds,
+    };
   }
 
   getHealth(): Record<string, unknown> {
@@ -1183,7 +1195,8 @@ export class Manager {
     }
   }
 
-  private advanceStrategyStep(match: ActiveMatch, seat: number, plan: PlanState, snap: SimSnapshot): boolean {
+  private advanceStrategyStep(match: ActiveMatch, seat: number, plan: PlanState, snap: SimSnapshot, reason = "duration"): boolean {
+    plan.lastStepEndReason = reason;
     plan.index += 1;
     if (plan.index >= plan.steps.length) {
       this.auditAdd(match, seat, "planExpired");
@@ -1383,7 +1396,7 @@ export class Manager {
           if (condTrue) { plan.untilTriggered += 1; this.auditAdd(match, seat, "untilTriggered"); this.auditAdd(match, seat, `untilTriggered_${step.until.cond.raw}`); }
           else { plan.gateTimeouts += 1; }
           this.auditAdd(match, seat, "stepsExecuted");
-          if (!this.advanceStrategyStep(match, seat, plan, snap)) return;
+          if (!this.advanceStrategyStep(match, seat, plan, snap, condTrue ? `until:${step.until.cond.raw}` : "until_timeout")) return;
           continue;
         }
       }
@@ -1393,7 +1406,7 @@ export class Manager {
           plan.stuckTicks += 1;
           if (plan.stuckTicks >= RULES.strategy.stuckTicks) {
             this.auditAdd(match, seat, "stepsExecuted");
-            if (!this.advanceStrategyStep(match, seat, plan, snap)) return;
+            if (!this.advanceStrategyStep(match, seat, plan, snap, "stuck")) return;
             continue;
           }
         } else plan.stuckTicks = 0;
@@ -1431,6 +1444,7 @@ export class Manager {
       if (plan.ticksRemaining > 0) continue;
       const next = plan.index + 1;
       if (next < plan.steps.length) {
+        plan.lastStepEndReason = "duration";
         plan.index = next;
         const step = plan.steps[next]!;
         plan.ticksRemaining = stepTicks(step);
@@ -1481,6 +1495,7 @@ export class Manager {
       const me = snap.tanks.find((t) => t.seat === seat);
       const as: Record<string, unknown> = {};
       if (plan.overlay) as.overlayTrigger = plan.overlay.rule.trigger;
+      if (plan.lastStepEndReason) as.lastStepEndReason = plan.lastStepEndReason;
       if (step.action && me) {
         as.type = step.action.type;
         if (step.action.type === "goto" && step.action.x !== undefined && step.action.y !== undefined) as.distancePx = Math.round(Math.hypot(step.action.x - me.x, step.action.y - me.y));
@@ -1509,6 +1524,7 @@ export class Manager {
       ruleFires: plan.ruleFires,
       untilTriggered: plan.untilTriggered,
       stuckTicks: plan.stuckTicks,
+      lastStepEndReason: plan.lastStepEndReason,
       selfDanger: plan.lastSelfDanger,
       expiringSoon: plan.overlay ? false : Math.round(rem * TICK_MS) <= 5000,
     };

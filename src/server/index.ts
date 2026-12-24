@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { dirname, extname, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -148,6 +149,23 @@ interface McpEntry {
 
 const mcpSessions = new Map<string, McpEntry>();
 const feedbackLog: Array<Record<string, unknown>> = [];
+const FEEDBACK_FILE = resolve(process.cwd(), "data/feedback.jsonl");
+try {
+  if (existsSync(FEEDBACK_FILE)) {
+    for (const line of readFileSync(FEEDBACK_FILE, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try { feedbackLog.push(JSON.parse(line) as Record<string, unknown>); } catch { /* skip corrupt line */ }
+    }
+    while (feedbackLog.length > 200) feedbackLog.shift();
+  }
+} catch { /* ignore load errors */ }
+function pushFeedback(item: Record<string, unknown>): void {
+  const enriched = { ...item, rulesVersion: RULES_VERSION, hp: RULES.tank.hp };
+  feedbackLog.push(enriched);
+  while (feedbackLog.length > 200) feedbackLog.shift();
+  try { mkdirSync(dirname(FEEDBACK_FILE), { recursive: true }); appendFileSync(FEEDBACK_FILE, JSON.stringify(enriched) + "\n"); } catch { /* best-effort persist */ }
+  console.log(JSON.stringify({ evt: "feedback", ...enriched }));
+}
 
 function textResult(payload: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(payload) }] };
@@ -345,10 +363,9 @@ function registerMcpTools(server: McpServer, agentKey: string): void {
       },
     },
     async ({ message, rating, tags }) => {
-      const item = { at: new Date().toISOString(), agentKey, message: String(message).slice(0, 2000), rating: rating ?? null, tags: tags ?? [] };
-      feedbackLog.push(item);
-      if (feedbackLog.length > 200) feedbackLog.shift();
-      console.log(JSON.stringify({ evt: "feedback", ...item }));
+      const ctx = manager.getFeedbackContext(agentKey);
+      const item = { at: new Date().toISOString(), agentKey, ...ctx, message: String(message).slice(0, 2000), rating: rating ?? null, tags: tags ?? [] };
+      pushFeedback(item);
       return textResult({ ok: true, collected: true });
     },
   );
@@ -513,9 +530,7 @@ $CLI ready --timeout 60
     let body: Record<string, unknown> = {};
     try { body = JSON.parse(await readBody(req)) as Record<string, unknown>; } catch { /* ignore */ }
     const item = { at: new Date().toISOString(), agentKey: "http", name: typeof body.name === "string" ? body.name.slice(0, 32) : "", message: typeof body.message === "string" ? body.message.slice(0, 2000) : "", rating: typeof body.rating === "number" ? body.rating : null, tags: Array.isArray(body.tags) ? body.tags.slice(0, 8) : [] };
-    feedbackLog.push(item);
-    if (feedbackLog.length > 200) feedbackLog.shift();
-    console.log(JSON.stringify({ evt: "feedback", ...item }));
+    pushFeedback(item);
     sendJson(res, 200, { ok: true });
     return;
   }

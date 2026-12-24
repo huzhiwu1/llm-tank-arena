@@ -242,7 +242,7 @@ export function bulletSelfDanger(me: TankState, bearingDeg: number, walls: Wall[
       const rx = me.x - x, ry = me.y - y;
       const proj = Math.max(0, Math.min(seg, rx * dx + ry * dy));
       const cx = x + dx * proj, cy = y + dy * proj;
-      if (Math.hypot(me.x - cx, me.y - cy) <= RULES.tank.radius + RULES.bullet.radius + 4) return true;
+      if (Math.hypot(me.x - cx, me.y - cy) <= RULES.tank.radius + RULES.bullet.radius + 20) return true;
     }
     traveled += seg;
     if (traveled >= maxDist - 1 || !Number.isFinite(bestT)) return false;
