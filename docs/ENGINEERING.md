@@ -1,3 +1,5 @@
+> 本文偏消息格式与工程细节；**系统分层/模块职责看 [ARCHITECTURE.md](ARCHITECTURE.md)，端到端时序/异常路径看 [FLOWS.md](FLOWS.md)**。
+
 > **v1.3 更新（现行）**：三局积分赛（3×≤180s，局间 5s，名次分人数−名次，同分总击杀→总伤害→种子哈希）；`tank_plan` 限时计划（reaction ≤2 步/2s 立即打断，steps 默认 replace / 可 append ≤32 步/48s，单次 ≤16 步/45s）；`planAck`、`me.plan`、`round_end`/`intermission`、`match_end.rounds/ranking(points…)`；**无 `assist`/自动走位工具**，仅纯计算器 `agents/pilot_calc.mjs`（path/los/bullet/intercept/simulate）；当前 `RULES_VERSION="1.2"`；断线/leave 判负整场。以下旧正文中与新版冲突的“单局 180s / rulesVersion 1.1 / assist”等以本横幅与 `docs/PROMPT.md`、`docs/PILOT.md` 为准。
 
 # 工程契约（供并行开发对齐）
