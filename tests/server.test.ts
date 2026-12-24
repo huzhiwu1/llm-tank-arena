@@ -49,6 +49,7 @@ class WsClient {
   send(msg: AnyMsg): void { this.ws.send(JSON.stringify(msg)); }
   has(pred: (m: AnyMsg) => boolean): boolean { return this.buffer.some(pred); }
   next(pred: (m: AnyMsg) => boolean, timeoutMs = 6000): Promise<AnyMsg> {
+    const where = (new Error().stack ?? "").split("\n").slice(2, 4).join(" | ");
     const idx = this.buffer.findIndex(pred);
     if (idx >= 0) return Promise.resolve(this.buffer.splice(idx, 1)[0]!);
     return new Promise<AnyMsg>((resolve, reject) => {
@@ -56,7 +57,7 @@ class WsClient {
       const timer = setTimeout(() => {
         const i = this.waiters.indexOf(waiter);
         if (i >= 0) this.waiters.splice(i, 1);
-        reject(new Error(`timeout waiting ws msg; buffered types=${JSON.stringify(this.buffer.map((b) => b.type).slice(-8))}`));
+        reject(new Error(`timeout waiting ws msg; buffered types=${JSON.stringify(this.buffer.map((b) => b.type).slice(-8))}; where=${where}`));
       }, timeoutMs);
       this.waiters.push(waiter);
     });
@@ -96,8 +97,8 @@ function assertReadyCheck(msg: AnyMsg, total = 2): void {
   assert.equal(msg.totalRounds, 3);
   assert.equal(msg.rules.maxRounds, 3);
   assert.equal(msg.rules.intermissionMs, 5000);
-  assert.equal(msg.rules.plan.totalMaxMs, 12000);
-  assert.equal(msg.rules.plan.queueMaxMs, 24000);
+  assert.equal(msg.rules.plan.totalMaxMs, 24000);
+  assert.equal(msg.rules.plan.queueMaxMs, 48000);
   assert.equal(msg.rules.plan.queueMaxSteps, 24);
   assert.equal(msg.rules.plan.reactionMaxMs, 2000);
   assert.equal(msg.rules.bullet.speed, 240);
@@ -124,7 +125,7 @@ before(async () => {
     env: {
       ...process.env,
       PORT: String(port),
-      TANK_ROUND_MS: "900",
+      TANK_ROUND_MS: "1600",
       TANK_INTERMISSION_MS: "220",
       TANK_COUNTDOWN_MS: "350",
     },
@@ -154,9 +155,9 @@ test("WS full 3-round match: ready → plan replace/append/reaction → round_en
   assert.equal(rules.maxRounds, 3);
   assert.equal(rules.plan.reactionMaxSteps, 2);
   assert.equal(rules.plan.stepMaxMs, 8000);
-  assert.equal(rules.plan.totalMaxMs, 12000);
+  assert.equal(rules.plan.totalMaxMs, 24000);
   assert.equal(rules.plan.queueMaxSteps, 24);
-  assert.equal(rules.plan.queueMaxMs, 24000);
+  assert.equal(rules.plan.queueMaxMs, 48000);
   assert.equal(rules.bullet.speed, 240);
 
   const health = (await (await fetch(`${base}/healthz`)).json()) as AnyMsg;
@@ -238,7 +239,7 @@ test("WS full 3-round match: ready → plan replace/append/reaction → round_en
   assert.equal(badPlan.code, "invalid_plan");
 
   // invalid plan: submit over max duration
-  a.ws.send({ type: "plan", steps: [{ ...sampleStep, durationMs: 8000 }, { ...sampleStep, durationMs: 8000 }] });
+  a.ws.send({ type: "plan", steps: [{ ...sampleStep, durationMs: 8000 }, { ...sampleStep, durationMs: 8000 }, { ...sampleStep, durationMs: 8000 }, { ...sampleStep, durationMs: 8000 }] });
   const tooLong = await a.ws.next((m) => m.type === "error");
   assert.equal(tooLong.code, "plan_too_long");
 
@@ -398,8 +399,8 @@ test("MCP smoke: playbook/rules/tank_plan reaction+append, 3-round result delive
   };
   const rules = parse(await client.callTool({ name: "tank_rules", arguments: {} }));
   assert.equal(rules.rulesVersion, "1.2");
-  assert.equal(rules.plan.totalMaxMs, 12000);
-  assert.equal(rules.plan.queueMaxMs, 24000);
+  assert.equal(rules.plan.totalMaxMs, 24000);
+  assert.equal(rules.plan.queueMaxMs, 48000);
   assert.equal(rules.maxRounds, 3);
   assert.ok(String(rules.playbook).includes("tank_plan"));
   assert.ok(String(rules.playbook).includes("reaction"));

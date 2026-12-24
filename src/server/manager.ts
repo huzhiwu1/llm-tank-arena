@@ -214,6 +214,12 @@ export class Manager {
     if (s) s.lastSeen = Date.now();
   }
 
+  /** 会话是否处于排队/对局中（MCP 传输层空闲回收不能误杀正在思考的参赛 AI）。 */
+  isSessionBusy(key: string): boolean {
+    const s = this.sessions.get(key);
+    return !!s && s.state !== "idle";
+  }
+
   disconnect(key: string): void {
     const s = this.sessions.get(key);
     if (!s) return;
@@ -294,18 +300,18 @@ export class Manager {
   }
 
   /**
-   * 限时计划：steps 顺序执行（每步 durationMs 100..8000，总时长 ≤12000，最多 12 步），
+   * 限时计划：steps 顺序执行（每步 durationMs 100..8000，总时长 ≤24000，最多 12 步），
    * 新计划立即覆盖旧计划；计划执行完自动安全停火待机（不判负）。
    */
   plan(key: string, raw: unknown): Record<string, unknown> {
     const s = this.sessions.get(key);
     if (!s) return errorMsg("unknown_session", "会话不存在");
     s.lastSeen = Date.now();
-    if (s.state !== "in_match") return this.buildCurrentResponse(s);
+    if (s.state !== "in_match") return errorMsg("not_in_match", "当前不在对局中（未入队或本场已结束/断开）；用 tank_observe 查看状态，或 tank_join 重新排队");
     const match = this.activeMatch;
-    if (!match || match.ended) return this.buildCurrentResponse(s);
+    if (!match || match.ended) return errorMsg("not_in_match", "当前对局已结束；用 tank_observe 查看结算或 tank_join 重新排队");
     const seat = s.matchSeat;
-    if (seat === undefined) return this.buildCurrentResponse(s);
+    if (seat === undefined) return errorMsg("not_in_match", "当前席位不在对局中");
     if (match.phase !== "countdown" && match.phase !== "playing") {
       return errorMsg("not_in_round", "当前不在倒计时/对局中，不接受计划（下一局 match_started 后再提交）");
     }
@@ -391,6 +397,7 @@ export class Manager {
         planRemainingMs: Math.round((totalTicks * 1000) / RULES.tickHz),
         stepsRemaining: parsed.steps.length,
         note: plan.note,
+        ...(previousRemainingMs > 0 ? { warning: `replace 丢弃了旧计划剩余 ${previousRemainingMs}ms；想接着执行请用 mode:"append"` } : {}),
       };
     }
     console.log(JSON.stringify({
@@ -907,6 +914,7 @@ export class Manager {
         phase: "playing",
         round: match.round,
         totalRounds: match.totalRounds,
+        roundMs: match.sim.roundMs,
         tick: snap.tick,
         tickMs: TICK_MS,
         elapsedMs,
@@ -914,6 +922,7 @@ export class Manager {
         silenceForfeit: RULES.silenceForfeit,
         commandTtlMaxMs: RULES.command.ttlMsMax,
         planTotalMaxMs: RULES.plan.totalMaxMs,
+        planQueueMaxMs: RULES.plan.queueMaxMs,
       },
       rulesVersion: RULES_VERSION,
       me: { ...me, plan: this.planSummary(match, seat) },
@@ -1038,11 +1047,11 @@ export class Manager {
   private buildBriefing(): Record<string, unknown> {
     return {
       objective:
-        "三局制（每局 90 秒，中间 5 秒休息换新地图/新出生点）：每局名次积分 = 参赛人数 − 名次（如 2 人局 1/0 分，4 人局 3/2/1/0 分）；三局总积分最高者胜，同分依次比总击杀、总伤害、种子哈希。每局全部坦克 HP 重置为 3、开局无冷却。",
+        `三局制（每局 ${Math.round(this.roundMs / 1000)} 秒，中间 ${Math.round(this.intermissionMs / 1000)} 秒休息换新地图/新出生点）：每局名次积分 = 参赛人数 − 名次（如 2 人局 1/0 分，4 人局 3/2/1/0 分）；三局总积分最高者胜，同分依次比总击杀、总伤害、种子哈希。每局全部坦克 HP 重置为 3、开局无冷却。`, 
       plan:
-        "每次思考提交一份「限时计划」：tank_plan({reaction?:[{durationMs,throttle,turn,turret,fire}...], steps?:[...], note?, mode?})，或 WS 发送 {type:'plan',...}。reaction（1–2 步、总量≤2000ms）会立即打断旧计划并执行，随后 steps 接上（reaction+plan 模式）；steps 每步 100–8000ms、含 reaction 最多 12 步、单次总时长 ≤12000ms；服务端按 30Hz 顺序执行，执行完自动安全停火。默认 mode='replace' 立即覆盖旧计划（回执 discardedRemainingMs）；想接着当前计划后面执行用 mode='append'（回执 startsInMs；当前剩余+追加后 ≤24 步 / ≤24000ms，超限返回 plan_too_long）。计划时长应覆盖你下一次思考的时间（如思考 8s 就写 8–10s 计划），计划执行期间你可继续思考下一份计划；世界永不暂停。单步兼容接口 tank_act(...,ttlMs) 等价 1 步计划（TTL 100–8000ms，默认 4000）。",
+        "每次思考提交一份「限时计划」：tank_plan({reaction?:[{durationMs,throttle,turn,turret,fire}...], steps?:[...], note?, mode?})，或 WS 发送 {type:'plan',...}。reaction（1–2 步、总量≤2000ms）会立即打断旧计划并执行，随后 steps 接上（reaction+plan 模式）；steps 每步 100–8000ms、含 reaction 最多 12 步、单次总时长 ≤24000ms；服务端按 30Hz 顺序执行，执行完自动安全停火。默认 mode='replace' 立即覆盖旧计划（回执 discardedRemainingMs）；想接着当前计划后面执行用 mode='append'（回执 startsInMs；当前剩余+追加后 ≤24 步 / ≤48000ms，超限返回 plan_too_long）。计划时长应覆盖你下一次思考的时间（如思考 8s 就写 8–10s 计划），计划执行期间你可继续思考下一份计划；世界永不暂停。单步兼容接口 tank_act(...,ttlMs) 等价 1 步计划（TTL 100–8000ms，默认 4000）。",
       controls:
-        "每步字段：throttle -1..1（前进 150 / 倒车 90 px/s，加速度 300）；turn -1..1（车体 ±180°/s）；turret 0..360 绝对目标角（0°=右，顺时针，90°=下；炮塔 360°/s 最短弧）；fire 布尔（冷却 1500ms，按住会按冷却连发；移动/转向中可开火）。",
+        "每步字段：throttle -1..1（前进 150 / 倒车 90 px/s，加速度 300）；turn -1..1（车体角速度 ±180°/s；正值顺时针增加 hullDeg，负值逆时针）；turret 0..360 绝对目标角（0°=右，顺时针，90°=下；炮塔 360°/s 最短弧）；fire 布尔（冷却 1500ms，按住会按冷却连发；移动/转向中可开火）。",
       rules:
         "子弹 240 px/s、伤害 1；累计总路径 1200px（所有反弹段也计入，反弹不重置）或反弹 4 次先到消失；所有墙体/边界不可破坏且按镜面反射（入射角=反射角：竖直面翻 vx、水平面翻 vy、角点双翻）；子弹首次反弹前不会击中发射者，首次反弹后可以击中任何人（包括发射者自己，自伤 1 HP）；坦克被墙阻挡可贴墙滑动。",
       timeAndInfo:
@@ -1085,7 +1094,7 @@ export class Manager {
       total: summary.total,
       roundMs: this.roundMs,
       intermissionMs: this.intermissionMs,
-      note: "先读地图/出生点/规则/时间信息并准备好第 1 局计划思路，再调用 tank_ready() 确认就绪；全员确认后进入第 1 局 3 秒倒计时（共 3 局，局间 5 秒换图）。",
+      note: `先读地图/出生点/规则/时间信息并准备好第 1 局计划思路，再调用 tank_ready() 确认就绪；本场每局 ${Math.round(this.roundMs / 1000)}s、局间 ${Math.round(this.intermissionMs / 1000)}s，共 3 局；请按实际 roundMs 安排计划时长。`, 
     };
     s.readyCheckDelivered = true;
     s.startDelivered = false;
@@ -1241,6 +1250,8 @@ export class Manager {
       serverTimeMs: Date.now(),
       durationMs: match.playingDurationMs,
       totalRounds: match.totalRounds,
+      completedRounds: match.roundResults.length,
+      forfeitedSeats: [...match.forfeitedSeats],
       rounds: match.roundResults,
       ranking,
     };

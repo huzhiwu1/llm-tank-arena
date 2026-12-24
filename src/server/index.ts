@@ -554,6 +554,11 @@ const sweepTimer = setInterval(() => {
   const now = Date.now();
   manager.sweepIdle(now, 60_000);
   for (const [sid, entry] of [...mcpSessions.entries()]) {
+    // 排队/对局中的 AI 即使长时间没有 MCP 请求（模型思考/本地计算）也不能被回收，否则会被误判断线。
+    if (manager.isSessionBusy(entry.agentKey)) {
+      entry.lastSeen = now;
+      continue;
+    }
     if (now - entry.lastSeen <= 60_000) continue;
     mcpSessions.delete(sid);
     manager.disconnect(entry.agentKey);

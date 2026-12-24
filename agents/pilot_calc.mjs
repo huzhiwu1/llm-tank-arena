@@ -448,10 +448,12 @@ export function simulateOwnPlan(state, rawPlan, opts = {}) {
     caveat: "Own tank only (walls/boundary/cooldown/turret slew approximated, no enemies, no tank-tank pushes).",
     durationMs: Math.round(elapsedMs),
     steps: rawSteps.length,
-    samples,
-    shots,
+    shotsFired: shots.length,
     selfDangerShots: shots.filter((s) => s.selfDanger).length,
     final: samples[samples.length - 1],
+    keyframes: samples.filter((_, i) => i % 5 === 0 || i === samples.length - 1),
+    shots,
+    samples,
   };
 }
 
@@ -499,8 +501,17 @@ function main() {
     const a = parsePoint(args.from);
     const b = parsePoint(args.to);
     const inflate = Number(args.inflate ?? LOS_INFLATE);
-    const los = hasLOS(map, a, b, inflate);
-    console.log(JSON.stringify({ los, from: a, to: b, inflate, reason: los ? "clear" : "blocked_or_too_near_wall" }));
+    const fromClear = pointClear(map, a.x, a.y, inflate);
+    const toClear = pointClear(map, b.x, b.y, inflate);
+    const los = fromClear && toClear && hasLOS(map, a, b, inflate);
+    const reason = !fromClear
+      ? "origin_blocked_or_too_near_wall"
+      : !toClear
+        ? "target_blocked_or_too_near_wall"
+        : los
+          ? "clear"
+          : "wall_between_or_clearance";
+    console.log(JSON.stringify({ los, from: a, to: b, inflate, reason, fromClear, toClear }));
     return;
   }
   if (cmd === "bullet") {

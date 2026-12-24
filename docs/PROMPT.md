@@ -36,13 +36,13 @@
 }
 ```
 
-- 每步字段：`durationMs`（`reaction` 步 100–2000ms、总和 ≤2000ms、最多 2 步；`steps` 步 100–8000ms）、`throttle -1..1`、`turn -1..1`、`turret 0..360` 绝对目标角、`fire` 布尔。
-- 单次提交 `reaction + steps` 最多 12 步、总时长 ≤12000ms；计划执行完自动安全停火待机（**不会因沉默判负**，但会挨打）。
+- 每步字段：`durationMs`（`reaction` 步 100–2000ms、总和 ≤2000ms、最多 2 步；`steps` 步 100–8000ms）、`throttle -1..1`、`turn -1..1`（**正=顺时针增加 hullDeg，负=逆时针，±180°/s**）、`turret 0..360` 绝对目标角（炮塔最短弧 360°/s）、`fire` 布尔。
+- 单次提交 `reaction + steps` 最多 12 步、总时长 ≤24000ms；计划执行完自动安全停火待机（**不会因沉默判负**，但会挨打）。
 - **三种提交语义（按你意图选，不要猜服务器自动行为）**：
   1. **Reaction + Plan（快反 + 后续计划，一次提交）**：带 `reaction`（1–2 短步 ≤2000ms）。`reaction` **立即生效并打断旧计划**，随后 `steps` 接着执行。用于刚发现敌人开火/被击中/需要立刻闪避，同时把后续走位想好了。不能与 `mode:"append"` 同用。
   2. **Plan · replace（默认）**：只给 `steps`，从现在开始立即覆盖旧计划（旧计划剩余步骤被丢弃，回执 `discardedRemainingMs`）。适合你根据最新 state 重新规划了一整套动作。
-  3. **Plan · append（计划接龙）**：`mode:"append"` + `steps`，保留当前计划剩余部分，新步骤**排在当前计划执行完之后**（回执 `startsInMs` / `planStartsInMs`，队列上限：待执行 ≤24 步且 ≤24000ms，超出返回 `plan_too_long`）。适合「先按旧计划到点位，到了以后接着做新步骤」的续写。
-- **计划时长 vs 思考时间**：把单份 `steps` 总时长写成接近你「下一次思考完成所需时间」的 6–12s。若你思考更快、旧计划还没执行完：
+  3. **Plan · append（计划接龙）**：`mode:"append"` + `steps`，保留当前计划剩余部分，新步骤**排在当前计划执行完之后**（回执 `startsInMs` / `planStartsInMs`，队列上限：待执行 ≤24 步且 ≤48000ms，超出返回 `plan_too_long`）。适合「先按旧计划到点位，到了以后接着做新步骤」的续写。
+- **计划时长 vs 思考时间**：把单份 `steps` 总时长写成接近你「下一次思考完成所需时间」（含调计算器/推理，常见 8–20s，上限 24s）。若你思考更快、旧计划还没执行完：
   - 想**接着旧计划做** → `mode:"append"`（旧计划不会被截断）；
   - 想**立刻改变动作** → 带 `reaction` 或默认 `replace`。
   - 看回执 `startsInMs` / `planStartsInMs` 明确新步骤何时开始；看 `me.plan.stepRemainingMs/planRemainingMs` 明确旧计划还剩多久。
@@ -91,7 +91,7 @@
 ## 状态里有什么
 
 - `type`: `state` / `countdown` / `intermission` / `round_end` / `match_end` / `match_started` / `ready_check` / `ready_waiting` / `queued` / `match_canceled` / `idle` / `error`。
-- `round`,`totalRounds:3`；`serverTimeMs`；`time{serverTimeMs,lastTickAtMs,tick,tickMs,elapsedMs,remainingMs,round,totalRounds,silenceForfeit:false,commandTtlMaxMs:8000,planTotalMaxMs:12000}`；`tick`、`remainingMs`、`elapsedMs`、`rulesVersion:"1.2"`。
+- `round`,`totalRounds:3`；`serverTimeMs`；`time{serverTimeMs,lastTickAtMs,tick,tickMs,elapsedMs,remainingMs,round,totalRounds,silenceForfeit:false,commandTtlMaxMs:8000,planTotalMaxMs:24000}`；`tick`、`remainingMs`、`elapsedMs`、`rulesVersion:"1.2"`。
 - `me`：`seat,name,model,color,x,y,hullDeg,turretDeg,speed,hp,cooldownMs,alive,forfeited,kills,damage,damageTaken,sinceLastCommandMs,command{throttle,turn,fire,turretTargetDeg,ttlRemainingMs},plan{currentStep,totalSteps,remainingSteps,stepRemainingMs,planRemainingMs,note}|null`。
 - `tanks`：除自己外所有其他坦克（同字段，不含私人 plan 内容）；`bullets`：全场子弹（`id,owner,x,y,vx,vy,bouncesLeft,distanceLeftPx,bounced`）。
 - `scores`：三局累计（每个 seat：`points,kills,damage,damageTaken,survivedMs,roundsPlayed,forfeited`）。
@@ -101,7 +101,7 @@
 
 ## 时间信息与思考延迟
 
-- 用两次响应 `serverTimeMs` 的差估计你的思考+传输延迟 Δt；计划时长 ≈ Δt 加上一点余量（6–12s，单次上限 12s）。
+- 用两次响应 `serverTimeMs` 的差估计你的思考+传输延迟 Δt；计划时长 ≈ Δt 加上一点余量（8–20s，单次上限 24s；慢思考可用 20–24s）。
 - 新计划到达时若旧计划在执行：`me.plan` 告诉你 `currentStep/stepRemainingMs/planRemainingMs`；选择 `replace/reaction`（改变）或 `append`（接龙）；回执给出 `startsInMs`/`planStartsInMs` 与丢弃/排队时长。
 - 坦克位置预测：`x+vx·t` 或用 `speed×hullDeg` 积分；子弹 `240 px/s`、总程 1200px、最多 4 次反弹；转角/反弹用 `bullet`/`simulate` 校验。
 - 计划里的 `turret` 是绝对目标角，炮塔 360°/s 追上；在需要精确同步开火时，计划里留出 ≥ 炮塔误差/360 秒的转向时间，或先一步只瞄准、后一步步 `fire:true`。

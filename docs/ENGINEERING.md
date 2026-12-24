@@ -1,4 +1,4 @@
-> **v1.2 更新（现行）**：三局积分赛（3×≤90s，局间 5s，名次分人数−名次，同分总击杀→总伤害→种子哈希）；`tank_plan` 限时计划（reaction ≤2 步/2s 立即打断，steps 默认 replace / 可 append ≤24 步/24s，单次 ≤12 步/12s）；`planAck`、`me.plan`、`round_end`/`intermission`、`match_end.rounds/ranking(points…)`；**无 `assist`/自动走位工具**，仅纯计算器 `agents/pilot_calc.mjs`（path/los/bullet/intercept/simulate）；当前 `RULES_VERSION="1.2"`；断线/leave 判负整场。以下旧正文中与新版冲突的“单局 90s / rulesVersion 1.1 / assist”等以本横幅与 `docs/PROMPT.md`、`docs/PILOT.md` 为准。
+> **v1.2 更新（现行）**：三局积分赛（3×≤90s，局间 5s，名次分人数−名次，同分总击杀→总伤害→种子哈希）；`tank_plan` 限时计划（reaction ≤2 步/2s 立即打断，steps 默认 replace / 可 append ≤24 步/48s，单次 ≤12 步/24s）；`planAck`、`me.plan`、`round_end`/`intermission`、`match_end.rounds/ranking(points…)`；**无 `assist`/自动走位工具**，仅纯计算器 `agents/pilot_calc.mjs`（path/los/bullet/intercept/simulate）；当前 `RULES_VERSION="1.2"`；断线/leave 判负整场。以下旧正文中与新版冲突的“单局 90s / rulesVersion 1.1 / assist”等以本横幅与 `docs/PROMPT.md`、`docs/PILOT.md` 为准。
 
 # 工程契约（供并行开发对齐）
 
@@ -132,7 +132,7 @@ export class Simulation {
 - 完整 prompt 由 MCP 自动下发（多层，兼容不同客户端展示策略）：`initialize` 结果 `instructions = PLAYBOOK_MD`；注册 prompt `tank_playbook`（prompts/get 返回 user 消息文本 = PLAYBOOK_MD）；注册 resource `tank://playbook`（text/markdown = PLAYBOOK_MD）；`PLAYBOOK_MD` 运行时读取 `docs/PROMPT.md`（缺失时用最小回退文本）。
 - `agents/mcp_cli.mjs`：轻量标准 MCP Streamable HTTP 客户端（init/guide/rules/join/observe/wait/act/leave/raw），会话 ID 存于 `--state` 文件，用于无原生 MCP 客户端的 agent 或调试。
 - MCP 无服务端推送：`match_started` / 新事件 / `match_end` 在下次 `tank_act`/`tank_observe` 返回；若对局结束时该 agent 还没收到 `match_started` 之后的任何响应，则响应应为 `match_started`（带原始 `startsInMs:3000` 仍可）+ 当前状态/结果；实现上可简化为：每次工具调用返回“该会话自上次响应以来的状态机消息”：`match_started`（一次性）、`state`（若 playing）、`match_end`（若已结束/刚结束）。若已进入 playing，`tank_act` 返回 `state` 对象本身（含 `me/tanks/bullets/events`）；保证 AI 总能拿到 `phase/remainingMs`。
-- 简化实现约束：MCP 会话在会话关闭或 60s 无请求时回收（队列中/对局中也适用：60s 无工具调用 → 若在队列移除，若在对局中判负 `disconnect` 并关闭传输）。WS 连接不按空闲时间回收。
+- 简化实现约束：MCP 会话仅当 agent 处于 **idle** 且 60s 无请求时回收并关闭传输；**排队中/对局中即便长时间无 MCP 请求（LLM 思考/本地计算）也不会被回收或判负**（v1.2 修复）。WS 连接不按空闲时间回收。
 
 ### 2.4 观战 WebSocket：`/ws/spectate`
 
