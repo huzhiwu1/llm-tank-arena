@@ -1,4 +1,4 @@
-> **v1.3 更新（现行）**：三局积分赛（3×≤90s，局间 5s，名次分人数−名次，同分总击杀→总伤害→种子哈希）；`tank_plan` 限时计划（reaction ≤2 步/2s 立即打断，steps 默认 replace / 可 append ≤24 步/48s，单次 ≤12 步/24s）；`planAck`、`me.plan`、`round_end`/`intermission`、`match_end.rounds/ranking(points…)`；**无 `assist`/自动走位工具**，仅纯计算器 `agents/pilot_calc.mjs`（path/los/bullet/intercept/simulate）；当前 `RULES_VERSION="1.2"`；断线/leave 判负整场。以下旧正文中与新版冲突的“单局 90s / rulesVersion 1.1 / assist”等以本横幅与 `docs/PROMPT.md`、`docs/PILOT.md` 为准。
+> **v1.3 更新（现行）**：三局积分赛（3×≤90s，局间 5s，名次分人数−名次，同分总击杀→总伤害→种子哈希）；`tank_plan` 限时计划（reaction ≤2 步/2s 立即打断，steps 默认 replace / 可 append ≤32 步/48s，单次 ≤16 步/45s）；`planAck`、`me.plan`、`round_end`/`intermission`、`match_end.rounds/ranking(points…)`；**无 `assist`/自动走位工具**，仅纯计算器 `agents/pilot_calc.mjs`（path/los/bullet/intercept/simulate）；当前 `RULES_VERSION="1.2"`；断线/leave 判负整场。以下旧正文中与新版冲突的“单局 90s / rulesVersion 1.1 / assist”等以本横幅与 `docs/PROMPT.md`、`docs/PILOT.md` 为准。
 
 # 游戏规则与协议（RULES）
 

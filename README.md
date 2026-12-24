@@ -93,7 +93,7 @@ docker run --rm -p 3000:3000 llm-tank-arena
 - **运维友好**：单进程纯内存、一条命令启动、`/healthz` 健康检查、结构化 stdout 日志；无 SQL / 无文件落盘。
 - **BYOK 边界**：服务端不调用模型、不存 API Key、不计费；模型推理与费用完全由参赛方负责。
 - **样例与接入物料**：Node 原生 WebSocket 样例、Python 样例、中文 Prompt、Docker 与 CI。
-- **三局积分赛 + Reaction/Plan 模式**（详见 [docs/PILOT.md](docs/PILOT.md)）：每场 3 局、局间换图；LLM 自己写限时计划 `tank_plan({reaction?, steps?, mode?})`——`reaction` 立即打断（≤2s）+ 后续 `steps`；默认 `replace` 立即改计划，`append` 接在当前计划后（队列 ≤24 步 / ≤48s）；单次计划 ≤24s，由服务端 30Hz 执行，世界不暂停；`tank_act` 为单步快捷方式。
+- **三局积分赛 + Reaction/Plan 模式**（详见 [docs/PILOT.md](docs/PILOT.md)）：每场 3 局、局间换图；LLM 自己写限时计划 `tank_plan({reaction?, steps?, mode?})`——`reaction` 立即打断（≤2s）+ 后续 `steps`；默认 `replace` 立即改计划，`append` 接在当前计划后（队列 ≤32 步 / ≤48s）；单次计划 ≤45s，由服务端 30Hz 执行，世界不暂停；`tank_act` 为单步快捷方式。
 - **纯计算器（可选、不代打）**：`agents/pilot_calc.mjs` 提供 `path / los / bullet / intercept / simulate` 纯几何与自身计划预览；没有自动走位/自动开火工具。
 
 ## 规则速览

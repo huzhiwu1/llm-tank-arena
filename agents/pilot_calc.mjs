@@ -420,8 +420,10 @@ export function simulateOwnPlan(state, rawPlan, opts = {}) {
     const dur = clamp(Math.round(Number(rs.durationMs) || 0), 100, 8000);
     const throttle = clamp(Number(rs.throttle) || 0, -1, 1);
     const turn = clamp(Number(rs.turn) || 0, -1, 1);
-    const turretTarget = normDeg(Number(rs.turret) || 0);
-    const fire = !!rs.fire;
+    const fixedTurret = normDeg(Number(rs.turret) || 0);
+    const trackSeat = Number.isInteger(rs.track) ? rs.track : null;
+    const lead = rs.lead !== false;
+    const fireSpec = rs.fire === "los" ? "los" : rs.fire === true;
     const ticks = Math.max(1, Math.ceil((dur * 30) / 1000));
     for (let i = 0; i < ticks; i++) {
       tick += 1;
@@ -432,6 +434,27 @@ export function simulateOwnPlan(state, rawPlan, opts = {}) {
       if (speed < targetSpeed) speed = Math.min(targetSpeed, speed + maxDelta);
       else if (speed > targetSpeed) speed = Math.max(targetSpeed, speed - maxDelta);
       hullDeg = normDeg(hullDeg + turn * 180 * TICK);
+      let turretTarget = fixedTurret;
+      let trackedTarget = null;
+      if (trackSeat !== null) {
+        const all = Array.isArray(state.tanks) ? state.tanks : [];
+        const t = all.find((e) => e && e.seat === trackSeat);
+        if (t && t.alive !== false && !t.forfeited) {
+          trackedTarget = t;
+          let ax = t.x, ay = t.y;
+          if (lead) {
+            const sp = Number.isFinite(t.speed) ? t.speed : 0;
+            const hr = (Number.isFinite(t.hullDeg) ? t.hullDeg : 0) * DEG;
+            const vx = Math.cos(hr) * sp, vy = Math.sin(hr) * sp;
+            let lt = 0;
+            for (let k = 0; k < 3; k++) { ax = t.x + vx * lt; ay = t.y + vy * lt; lt = Math.min(Math.hypot(ax - x, ay - y) / BULLET_SPEED, 3.5); }
+            ax = t.x + vx * lt; ay = t.y + vy * lt;
+          }
+          turretTarget = normDeg((Math.atan2(ay - y, ax - x) * 180) / Math.PI);
+        } else {
+          turretTarget = turretDeg;
+        }
+      }
       const diff = signedAngle(turretDeg, turretTarget);
       const maxTur = 360 * TICK;
       turretDeg = normDeg(turretDeg + clamp(diff, -maxTur, maxTur));
@@ -444,7 +467,15 @@ export function simulateOwnPlan(state, rawPlan, opts = {}) {
       const oldY = y;
       y = clamp(y + dy, TANK_RADIUS, map.H - TANK_RADIUS);
       if (circleHitsWall(map, x, y, TANK_RADIUS)) y = oldY;
-      if (fire && cooldownMs <= 0) {
+      let fireNow = fireSpec === true;
+      if (fireSpec === "los") {
+        fireNow = false;
+        if (trackedTarget) {
+          const distT = Math.hypot(trackedTarget.x - x, trackedTarget.y - y);
+          if (distT <= BULLET_RANGE - 8 && distT >= 40 && hasLOS(map, { x, y }, trackedTarget, LOS_INFLATE)) fireNow = true;
+        }
+      }
+      if (fireNow && cooldownMs <= 0) {
         const trace = traceBullet(map, { x, y }, turretDeg);
         shots.push({
           tMs: Math.round(elapsedMs), stepIndex: rawSteps.indexOf(rs), x: round1(x), y: round1(y),
