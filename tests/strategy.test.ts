@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseCondition, evalCondition, parseAction, actionSteer, losClear, pointSafe } from "../src/server/strategy.ts";
+import { parseCondition, evalCondition, parseAction, actionSteer, losClear, pointSafe, bulletSelfDanger } from "../src/server/strategy.ts";
 import type { TankState, Wall } from "../src/types.ts";
 import { RULES } from "../src/rules.ts";
 
@@ -33,4 +33,11 @@ test("strategy: action parsing & steering", () => {
   assert.equal(losClear(walls, 100, 100, 300, 100), false);
   assert.equal(losClear(walls, 100, 200, 300, 200), true);
   assert.equal(pointSafe(walls, 100, 100, RULES.tank.radius), true);
+});
+
+test("strategy: boundary bounce self-danger detected", () => {
+  const nearRight = { ...me, x: 930, y: 480, hullDeg: 0, turretDeg: 0 } as TankState;
+  assert.equal(bulletSelfDanger(nearRight, 0, []), true);
+  const away = { ...me, x: 200, y: 480, hullDeg: 0 } as TankState;
+  assert.equal(bulletSelfDanger(away, 180, []), false);
 });

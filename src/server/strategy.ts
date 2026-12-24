@@ -221,14 +221,11 @@ export function bulletSelfDanger(me: TankState, bearingDeg: number, walls: Wall[
   let traveled = 0, bounces = 0;
   for (let iter = 0; iter < 12; iter++) {
     let bestT = Infinity, hitX = false, hitY = false;
-    const bounds: Array<[number, number, number, number]> = [
-      [-1e6, -1e6, 0, RULES.arena.height], [RULES.arena.width, -1e6, RULES.arena.width + 1e6, RULES.arena.height],
-      [-1e6, -1e6, RULES.arena.width, 0], [-1e6, RULES.arena.height, RULES.arena.width, RULES.arena.height + 1e6],
-    ];
-    for (const b of bounds) {
-      const t = rayRect(x, y, dx, dy, b[0], b[1], b[2], b[3]);
-      if (t !== null && t > 1e-4 && t < bestT) { bestT = t; hitX = b[0] === b[2]; hitY = b[1] === b[3]; }
-    }
+    // arena boundary mirrors (sim reflects at 0/W/H with wall bounce)
+    if (dx < -1e-9) { const t = (0 - x) / dx; if (t > 1e-4 && t < bestT) { bestT = t; hitX = true; hitY = false; } }
+    if (dx > 1e-9) { const t = (RULES.arena.width - x) / dx; if (t > 1e-4 && t < bestT) { bestT = t; hitX = true; hitY = false; } }
+    if (dy < -1e-9) { const t = (0 - y) / dy; if (t > 1e-4 && t < bestT) { bestT = t; hitX = false; hitY = true; } }
+    if (dy > 1e-9) { const t = (RULES.arena.height - y) / dy; if (t > 1e-4 && t < bestT) { bestT = t; hitX = false; hitY = true; } }
     for (const w of walls) {
       const t = rayRect(x, y, dx, dy, w.x - RULES.bullet.radius, w.y - RULES.bullet.radius, w.x + w.w + RULES.bullet.radius, w.y + w.h + RULES.bullet.radius);
       if (t !== null && t > 1e-4 && t < bestT) {

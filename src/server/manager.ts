@@ -1585,7 +1585,9 @@ export class Manager {
     const me = snap.tanks.find((t) => t.seat === seat)!;
     const tanks = snap.tanks.filter((t) => t.seat !== seat).map((t) => {
       const p = match.plans.get(t.seat);
-      return { ...t, hasRules: (p?.rules.length ?? 0) > 0, hasPlan: !!p, planExpiringSoon: !!p && !p.overlay && p.ticksRemaining * TICK_MS <= 5000 };
+      let pRem = p?.ticksRemaining ?? 0;
+      if (p) for (let i = p.index + 1; i < p.steps.length; i++) pRem += stepTicks(p.steps[i]!);
+      return { ...t, hasRules: (p?.rules.length ?? 0) > 0, hasPlan: !!p, planExpiringSoon: !!p && !p.overlay && pRem * TICK_MS <= 5000 };
     });
     const events = this.eventsSince(s, match);
     if (snap.walls) s.lastWallsVersion = snap.wallsVersion;
