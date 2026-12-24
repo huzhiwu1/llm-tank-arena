@@ -16,7 +16,7 @@
 //                                     每步 {durationMs(100..8000), throttle/turn 可选默认0, turret|track, lead?, fire 可选默认false, evade?}；reaction ≤2步/≤2000ms；
 //                                     单次 ≤24 步/总时长≤120000ms；默认 replace；append 接后（待执行 ≤48步/≤240000ms）；evade 触发后 2s 冷却
 //                                     建议每份计划 25–42s（覆盖思考延迟），末尾放 track+fire:"los" 的 8s 兜底，按 events 加 evade/撤退步
-//   wait [--until any|ready_check|round_start|round_end|match_end|intermission|state] [--round N] [--timeout 120] [--interval 300]
+//   wait [--until any|ready_check|round_start|round_end|match_end|intermission|state] [--round N] [--timeout 200] [--interval 300]
 //                                     阻塞等待事件：round_start 若当前已在 playing 会等下一局；超时输出最后一次 observe（退出码124）
 //   act --throttle <n> --turn <n> --turret <deg> --fire <true|false> [--ttl 1500]
 //                                     调用 tank_act；打印返回的状态 JSON
@@ -339,7 +339,7 @@ async function main() {
       if (!["any", "ready_check", "round_start", "round_end", "match_end", "intermission", "state"].includes(until)) {
         throw new Error(`invalid --until ${until}; use ready_check|round_start|round_end|match_end|state|any`);
       }
-      const timeoutMs = num(args.timeout, 120) * 1000;
+      const timeoutMs = num(args.timeout, 200) * 1000;
       const intervalMs = Math.max(100, num(args.interval, 300));
       const deadline = Date.now() + timeoutMs;
       let baselineRound = null;

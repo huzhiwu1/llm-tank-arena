@@ -818,6 +818,8 @@ export class Manager {
       if (now < match.countdownEndsAt) return;
       match.phase = "playing";
       match.roundStartedAt = now;
+      // 延迟遥测只统计 playing 内的轮次间隔，避免把局间/等待时间算进 gap
+      for (const s of this.sessions.values()) if (s.state === "in_match") s.lastPlanAt = now;
     }
     // playing：先推进计划步，再推进 30Hz 世界，再扣减计划 tick。
     this.advancePlans(match);
@@ -1313,7 +1315,7 @@ export class Manager {
           preparedPlan: this.planSummary(match, s.matchSeat),
           plannedCount: ps.plannedCount, allPlanned: ps.allPlanned, waitingForPlans: ps.waitingForPlans,
           scores: this.buildScores(match),
-          message: "本局结束；已下发 nextRound 地图/seed：请立刻用 tank_plan(round=nextRound.round, seed=nextRound.seed) 预交下一局计划；全员提交或 90s 截止后进入下一局。",
+          message: "本局结束；已下发 nextRound 地图/seed：请立刻用 tank_plan(round=nextRound.round, seed=nextRound.seed) 预交下一局计划；全员提交后立即进入下一局（最迟 120s）。",
         };
       }
       if (!s.startDelivered) return this.buildMatchStartedForAgent(s, match);
@@ -1484,7 +1486,11 @@ export class Manager {
   }
 
   private addEvents(match: ActiveMatch, events: SimEvent[]): void {
-    for (const ev of events) match.events.push({ ...(ev as unknown as Record<string, unknown>), seq: match.nextEventSeq++ } as SeqEvent);
+    for (const ev of events) {
+      const raw = { ...(ev as unknown as Record<string, unknown>) };
+      if (ev.type === "hit" && ev.target === ev.by) raw.selfHit = true; // 反弹自伤：target=by=自己，避免误读为敌人命中
+      match.events.push({ ...raw, seq: match.nextEventSeq++ } as SeqEvent);
+    }
   }
 
   private buildScores(match: ActiveMatch): Record<string, unknown>[] {

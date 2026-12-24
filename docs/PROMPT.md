@@ -173,7 +173,7 @@
 
 ## CLI `wait`（v1.3.1 语义）
 
-- `mcp_cli wait --until ready_check|round_start|round_end|match_end|intermission|state [--round N] [--timeout 120]`：`round_start` 若当前已在 playing 会等下一局 playing state（不返回旧 state）；`round_end` 返回本局结算（含 `you`）；超时会把最后一次 observe 输出到 stdout（退出码 124），不会空输出。
+- `mcp_cli wait --until ready_check|round_start|round_end|match_end|intermission|state [--round N] [--timeout 200]`（默认 200s）：`round_start` 若当前已在 playing 会等下一局 playing state（不返回旧 state）；`round_end` 返回本局结算（含 `you`）；超时会把最后一次 observe 输出到 stdout（退出码 124），不会空输出。
 - 典型：join 后 `wait --until ready_check`；交完 quickOpeningPlan 后 `ready --timeout 60`；playing 中 `wait --until round_end`；`round_end` 后局间预交下一局计划再 `wait --until round_start`；最后 `wait --until match_end`。
 - `round_end` 顶层有 `you{seat,rank,points,kills,damage,damageTaken,hp,alive,...}`（自己的本局结果，不必在 ranking 中翻）。
 
