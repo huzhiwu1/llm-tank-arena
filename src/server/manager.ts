@@ -1305,7 +1305,7 @@ export class Manager {
         const condTrue = evalCondition(step.until.cond, ctx);
         const elapsedMs = (match.sim.tick - plan.stepStartTick) * TICK_MS;
         if (condTrue || elapsedMs >= step.until.timeoutMs) {
-          if (condTrue) { plan.untilTriggered += 1; this.auditAdd(match, seat, "untilTriggered"); this.auditAdd(match, seat, `untilTriggered_${step.until.cond}`); }
+          if (condTrue) { plan.untilTriggered += 1; this.auditAdd(match, seat, "untilTriggered"); this.auditAdd(match, seat, `untilTriggered_${step.until.cond.raw}`); }
           else { plan.gateTimeouts += 1; }
           this.auditAdd(match, seat, "stepsExecuted");
           if (!this.advanceStrategyStep(match, seat, plan, snap)) return;
@@ -1412,7 +1412,7 @@ export class Manager {
         }
       }
       if (step.until) {
-        as.untilCond = step.until.cond;
+        as.untilCond = step.until.cond.raw;
         as.untilRemainingMs = Math.max(0, step.until.timeoutMs - Math.round((match.sim.tick - plan.stepStartTick) * TICK_MS));
       }
       if (step.action) as.stuckTicks = plan.stuckTicks;
